@@ -1,0 +1,55 @@
+// Startlisten. Skråstreg betyder, at begge former tæller: "barn/børn".
+module.exports = `Danmark
+Grønland
+Færøerne
+Rigsfællesskabet
+Dronningen
+Familie
+Børnebørn
+Barn/børn
+Ung/unge
+Ældre
+Fællesskab
+Frihed
+Fred
+Krig
+Ukraine
+Europa
+Verden
+Demokrati
+Forsvaret
+Soldat/soldater
+Udsendte
+Tryghed
+Sikkerhed
+Håb
+Tillid
+Ansvar
+Kærlighed
+Omsorg
+Ensomhed
+Venskab
+Mod
+Sorg
+Glæde
+Taknemmelig
+Fremtid
+Historie
+Tradition
+Natur
+Klima
+Hav
+Skole
+Uddannelse
+Arbejde
+Frivillig
+Sundhed
+Sport
+Musik
+Kunstig intelligens
+Mobiltelefon/telefon
+Naboer/nabo
+Nordisk/Norden
+Jul
+Nytår
+Gud bevare Danmark`.split('\n');

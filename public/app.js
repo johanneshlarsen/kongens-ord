@@ -1,0 +1,227 @@
+'use strict';
+{
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const kr = n => Number(n).toLocaleString('da-DK') + ' kr.';
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return this[k + '_'] || null; } }, set(k, v) { this[k + '_'] = v; try { localStorage.setItem(k, v); } catch {} }, del(k) { this[k + '_'] = null; try { localStorage.removeItem(k); } catch {} } };
+const seg = location.pathname.split('/').filter(Boolean);
+const isBoard = seg[0] === 'tavle';
+const code = ((isBoard ? seg[1] : seg[0]) || '').toUpperCase();
+const key = (isBoard ? 'host-' : 'spiller-') + code;
+let token = store.get(key), S = null, mode = '', skew = 0, base = location.origin, results = '';
+
+let toastT;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3500); }
+async function api(path, data) {
+  let r, j;
+  try { r = await fetch('/api/' + path, data ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) } : {}); j = await r.json(); }
+  catch { throw new Error('Ingen forbindelse til spillet.'); }
+  if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status });
+  return j;
+}
+const host = (what, data = {}) => api(`${code}/host/${what}`, { token, ...data });
+const guard = f => async e => { try { await f(e); } catch (x) { toast(x.message); } };
+// Opdaterer kun det, der er ændret, så felter og knapper ikke mister fokus.
+function put(sel, html) { const el = $(sel); if (el && el._h !== html) { el._h = html; el.innerHTML = html; } }
+function text(sel, v) { const el = $(sel); if (el && el.textContent !== v) el.textContent = v; }
+const nameOf = id => S.players.find(p => p.id === id)?.name || 'Ukendt';
+const wordsOf = id => S.sold.filter(s => s.by === id);
+const hitSet = () => new Set((S.results?.words || []).filter(w => w.ok).map(w => w.word));
+
+// --- Forside ---
+const art = `<svg viewBox="0 0 900 400" overflow="visible" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+<rect width="900" height="400" fill="#650a1b"/>
+<g fill="none" stroke-linecap="round" stroke-width="5">${[[190, 120, 74, '#ffc2b3'], [455, 84, 62, '#fff'], [720, 130, 84, '#ff6a4d']].map(([x, y, r, c]) => Array.from({ length: 16 }, (_, i) => { const a = i * Math.PI / 8, q = r * (i % 2 ? .72 : 1); return `<path stroke="${c}" d="M${(x + Math.cos(a) * r * .28).toFixed(1)} ${(y + Math.sin(a) * r * .28).toFixed(1)}L${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}"/>`; }).join('')).join('')}</g>
+<path d="M-2000 330H0q220-40 450-24t450-8h2000v102H-2000z" fill="#4c0613"/></svg><img src="/auktionarius.webp" alt="Tegning af kongen som auktionarius">`;
+function home() {
+  app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in stack"><h1>Kongens ord</h1>
+  <p>Køb ordene på auktion. Den, der har flest ord med i kongens nytårstale, vinder.</p>
+  <form id="go" class="stack"><label for="c">Spilkode</label><input id="c" class="code" maxlength="4" autocomplete="off" autocapitalize="characters" required><button style="width:100%">Deltag</button></form>
+  <button id="new" class="plain" style="width:100%">Opret nyt spil</button></div></div>`;
+  $('#go').onsubmit = e => { e.preventDefault(); location.href = '/' + encodeURIComponent($('#c').value.trim().toUpperCase()); };
+  $('#new').onclick = guard(async () => { const g = await api('create', {}); store.set('host-' + g.code, g.host); location.href = '/tavle/' + g.code; });
+}
+function joinForm() {
+  mode = 'join';
+  app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in stack"><h1>Hvad hedder du?</h1>
+  <form id="jf" class="stack"><label for="n">Dit navn</label><input id="n" maxlength="16" autocomplete="given-name" required><button style="width:100%">Kom med i spil ${esc(code)}</button></form></div></div>`;
+  $('#jf').onsubmit = e => { e.preventDefault(); guard(async () => { const r = await api(code + '/join', { name: $('#n').value }); token = r.token; store.set(key, token); connect(); })(); };
+}
+
+// --- Forbindelse ---
+let es, retry;
+function connect() {
+  es?.close(); clearTimeout(retry);
+  es = new EventSource(`/api/${code}/events?token=${encodeURIComponent(token || '')}`);
+  es.onmessage = e => {
+    S = JSON.parse(e.data); skew = S.now - Date.now(); $('#offline').hidden = true;
+    if (S.backup) { store.set('kopi-' + code, JSON.stringify(S.backup)); delete S.backup; }
+    draw();
+  };
+  es.onerror = () => { $('#offline').hidden = false; es.close(); clearTimeout(retry); retry = setTimeout(recover, 1500); };
+}
+async function recover() {
+  try { await api(`${code}/check?token=${encodeURIComponent(token || '')}`); }
+  catch (e) {
+    if (e.status === 403 && !isBoard) { store.del(key); token = null; $('#offline').hidden = true; toast(e.message); return joinForm(); }
+    if (e.status === 404) {
+      const copy = isBoard && token && store.get('kopi-' + code);
+      if (copy) try { await api('restore', { backup: JSON.parse(copy) }); } catch {}
+      else if (!S) { $('#offline').hidden = true; toast(e.message); return home(); }
+    }
+  }
+  connect();
+}
+// Gratis webhoteller lukker ned uden trafik. Et lille kald hvert 5. minut holder spillet vågent.
+setInterval(() => { if (S) fetch(`/api/${code}/check`).catch(() => {}); }, 3e5);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && es) connect(); });
+
+// --- Fælles ---
+function mount(m, html, after) { if (mode === m) return; mode = m; app.innerHTML = html; after?.(); }
+function lotInfo() {
+  const l = S.lot, box = $('.lot'); if (!l || !box) return;
+  box.classList.toggle('sold', l.state !== 'open');
+  text('.lot .word', l.word); text('.lot .price', l.by ? kr(l.price) : l.state === 'open' ? 'Bud fra ' + kr(S.step) : 'Ikke solgt');
+  text('.lot .who', l.paused ? 'Pause' : l.state === 'sold' ? `Solgt til ${nameOf(l.by)}` : l.state === 'unsold' ? 'Ingen bød på ordet' : l.by ? `${nameOf(l.by)} fører` : 'Hvem byder først?');
+}
+function clock() {
+  const l = S?.lot, bar = $('.time i');
+  if (l && bar) {
+    const left = l.paused || Math.max(0, l.ends - Date.now() - skew);
+    bar.style.transform = `scaleX(${Math.min(1, left / l.span)})`;
+    bar.parentNode.classList.toggle('hot', l.state === 'open' && left < 5000);
+    text('#secs', l.state === 'open' ? Math.ceil(left / 1000) + ' sek.' : '');
+  }
+  requestAnimationFrame(clock);
+}
+const king = `<img class="king" src="/auktionarius.webp" alt="">`;
+const lotHtml = `<div class="lot" aria-live="polite"><div class="time"><i></i></div><div class="word serif"></div><div class="price num"></div><div class="who"></div></div>`;
+function rankHtml() {
+  const max = Math.max(1, ...S.results.rank.map(r => r.hits));
+  return S.results.rank.map(r => `<li><span class="serif">${esc(r.place)}.</span><span>${esc(nameOf(r.id))}${r.id === S.me ? ' (dig)' : ''}</span><span class="num">${esc(r.hits)} ${r.hits === 1 ? "rigtigt" : "rigtige"}, ${kr(r.money)}</span><span class="bar2"><i style="width:${r.hits / max * 100}%"></i></span></li>`).join('');
+}
+function winners() { return S.results.rank.filter(r => r.place === 1).map(r => nameOf(r.id)).join(' og '); }
+function draw() { isBoard ? drawBoard() : drawPhone(); }
+
+// --- Tavle ---
+function qr(url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
+const joinUrl = () => `${base}/${code}`;
+const stage = (main, bar = '') => `<div class="board" style="${S.phase === 'auction' ? '' : 'grid-template-columns:minmax(0,1fr)'}">${main}</div>${token && bar ? `<div class="bar">${bar}</div>` : ''}`;
+function drawBoard() {
+  const p = S.phase;
+  if (p === 'lobby') {
+    mount('b-lobby', stage(`<section class="stage"><div class="lobby"><div class="qr"><div id="qr"></div><div class="big serif">${esc(code)}</div><div id="url" style="overflow-wrap:anywhere"></div></div>
+      <div class="stack"><h1>Scan koden og skriv dit navn</h1><p id="cnt"></p><div id="names" class="chips"></div>
+      ${token ? `<details class="card"><summary style="font-weight:800;cursor:pointer">Ord og indstillinger</summary><form id="sf" class="stack" style="margin-top:14px"><div class="set">
+        <label>Startbeløb<input id="s-money" type="number" min="1000" step="100"></label><label>Ord pr. plade<input id="s-max" type="number" min="1" max="50"></label><label>Sekunder pr. ord<input id="s-secs" type="number" min="5" max="120"></label></div>
+        <label for="s-words">Ord, ét pr. linje. Brug skråstreg til flere former: barn/børn</label><textarea id="s-words" rows="12"></textarea>
+        <label>Adresse i QR-koden<input id="s-url" type="url"></label><button>Gem</button></form></details>` : ''}</div>${king}</div></section>`,
+      `<button data-h="start" id="start">Start auktionen</button><span id="hint"></span>`), () => {
+      const f = $('#sf'); if (!f) return;
+      $('#s-money').value = S.set.money; $('#s-max').value = S.set.max; $('#s-secs').value = S.set.secs; $('#s-words').value = S.words.join('\n'); $('#s-url').value = base;
+      f.onsubmit = e => { e.preventDefault(); guard(async () => {
+        await host('setup', { words: $('#s-words').value.split('\n'), set: { money: $('#s-money').value, max: $('#s-max').value, secs: $('#s-secs').value } });
+        base = $('#s-url').value.trim().replace(/\/+$/, '') || base; try { sessionStorage.setItem('adresse', base); } catch {} draw(); toast('Gemt.'); })(); };
+    });
+    put('#qr', qr(joinUrl())); text('#url', joinUrl().replace(/^https?:\/\//, ''));
+    text('#cnt', S.players.length ? `${S.players.length} med. Hver spiller får ${kr(S.set.money)} i spillepenge.` : 'Venter på den første spiller.');
+    put('#names', S.players.map(x => token ? `<button class="chip" data-kick="${esc(x.id)}" title="Fjern spiller">${esc(x.name)}</button>` : `<span class="chip">${esc(x.name)}</span>`).join(''));
+    if (token) { $('#start').disabled = S.players.length < 2; text('#hint', S.players.length < 2 ? 'Mindst to spillere' : `${S.wordCount} ord på auktion`); }
+  } else if (p === 'auction') {
+    mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${king}${lotHtml}</div><div id="pls" class="cols"></div></section>
+      <aside class="side"><div class="qr"><div>${qr(joinUrl())}</div><div>Kom med<br><b class="serif" style="font-size:28px">${esc(code)}</b></div></div><div><h2>Bud</h2><ol id="feed" class="feed"></ol></div></aside>`,
+      `<button data-h="pause" id="pause">Pause</button><button data-h="hammer" class="plain" id="ham"></button><span class="grow"></span><button data-end class="plain">Afslut auktionen</button>`));
+    lotInfo(); text('#left', `${S.left} ord tilbage efter dette`);
+    text('#pause', S.lot.paused ? 'Fortsæt' : 'Pause'); text('#ham', S.lot.state !== 'open' ? 'Næste ord' : S.lot.by ? 'Hammerslag nu' : 'Spring ordet over');
+    put('#pls', plates()); put('#feed', S.feed.slice(0, 14).map(f => f.type === 'bid' ? `<li><span>${esc(nameOf(f.by))} byder på ${esc(f.word)}</span><span class="num">${kr(f.price)}</span></li>`
+      : `<li class="s"><span>${f.type === 'sold' ? `${esc(f.word)} solgt til ${esc(nameOf(f.by))}` : `${esc(f.word)} blev ikke solgt`}</span><span class="num">${f.price ? kr(f.price) : ''}</span></li>`).join('') || '<li>Ingen bud endnu</li>');
+  } else if (p === 'speech') {
+    mount('b-speech', stage(`<section class="stage"><div class="hero">${king}<h1>Alle ord er solgt. Nu venter vi på kongen.</h1></div>${token ? upload() : ''}<div id="pls" class="cols"></div></section>`), wireUpload);
+    put('#pls', plates());
+  } else {
+    mount('b-done', stage(`<section class="stage"><div class="hero">${king}<h1 id="win"></h1></div><ol id="rank" class="rank"></ol><div class="card"><h2>Ordene i talen</h2><p class="mute" id="len"></p><table class="res"><tbody id="res"></tbody></table></div>
+      ${token ? `<details class="card"><summary style="font-weight:800;cursor:pointer">Upload en anden tekst</summary><div style="margin-top:14px">${upload()}</div></details>` : ''}</section>`, `<button data-again>Spil igen med samme spillere</button>`), wireUpload);
+    text('#win', S.sold.length ? `${winners()} vinder` : 'Ingen ord blev solgt'); put('#rank', rankHtml());
+    text('#len', `Talen er på ${S.results.count} ord.${token ? ' Tryk på et resultat for at rette det.' : ''}`);
+    put('#res', S.results.words.map(w => { const s = S.sold.find(s => s.word === w.word), lab = w.ok ? 'Rigtig' : 'Ikke med';
+      return `<tr><td><b>${esc(w.word)}</b><br><span class="mute">${esc(nameOf(s?.by))}, ${kr(s?.price || 0)}</span>${w.quote ? `<div class="quote">Nævnt ${esc(w.count)} ${w.count === 1 ? 'gang' : 'gange'}: “…${esc(w.quote)}…”</div>` : ''}${w.edited ? '<div class="quote">Rettet af værten</div>' : ''}</td><td style="text-align:right">${token ? `<button class="${w.ok ? 'yes' : 'no'}" data-word="${esc(w.word)}">${lab}</button>` : `<b>${lab}</b>`}</td></tr>`; }).join(''));
+  }
+}
+function plates() {
+  return S.players.map(p => { const w = wordsOf(p.id);
+    return `<div class="pl ${S.lot?.by === p.id ? 'lead' : ''} ${p.on ? '' : 'off'}"><div class="nm">${esc(p.name)}</div><div class="m num">${kr(p.money)}</div><div class="meter"><i style="width:${Math.min(100, p.money / S.set.money * 100)}%"></i></div>
+    <ul><li><span>${w.length} af ${esc(S.set.max)} ord</span></li>${w.map(x => `<li><b>${esc(x.word)}</b><span class="num">${kr(x.price)}</span></li>`).join('')}</ul></div>`; }).join('');
+}
+const upload = () => `<div class="card stack"><h2>Når talen er holdt</h2><p>Upload talen som tekst, Word eller PDF, eller sæt teksten ind. Så finder spillet vinderen.</p>
+  <div class="drop"><label for="file">Vælg fil (.txt, .docx, .pdf)</label><input id="file" type="file" accept=".txt,.md,.srt,.vtt,.docx,.pdf"></div>
+  <label for="sp">Talens tekst</label><textarea id="sp" rows="9"></textarea><button id="judge">Find vinderen</button></div>`;
+const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Filen kunne ikke læses.')); document.head.append(s); });
+async function readFile(f) {
+  const ext = f.name.split('.').pop().toLowerCase();
+  if (ext === 'docx') { if (!window.mammoth) await script('/vendor/mammoth.browser.min.js'); return (await mammoth.extractRawText({ arrayBuffer: await f.arrayBuffer() })).value; }
+  if (ext === 'pdf') {
+    if (!window.pdfjsLib) await script('/vendor/pdf.min.js');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.js';
+    const d = await pdfjsLib.getDocument({ data: await f.arrayBuffer(), isEvalSupported: false }).promise; let out = '';
+    for (let i = 1; i <= d.numPages; i++) out += (await (await d.getPage(i)).getTextContent()).items.map(x => x.str + (x.hasEOL ? '\n' : '')).join('') + '\n';
+    return out;
+  }
+  if (!['txt', 'md', 'srt', 'vtt'].includes(ext)) throw new Error('Filtypen kan ikke læses. Brug .txt, .docx eller .pdf.');
+  const b = await f.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('windows-1252').decode(b); }
+}
+function wireUpload() {
+  const f = $('#file'); if (!f) return;
+  f.onchange = async () => { if (!f.files[0]) return; try { const t = await readFile(f.files[0]); if (!t.trim()) throw new Error('Der er ingen tekst i filen.'); $('#sp').value = t; toast('Teksten er hentet. Tryk på Find vinderen.'); } catch (e) { toast(/^[A-ZÆØÅ].*\.$/.test(e.message) ? e.message : 'Filen kunne ikke læses.'); } };
+  $('#judge').onclick = guard(async () => { await host('speech', { text: $('#sp').value }); scrollTo(0, 0); });
+}
+
+// --- Telefon ---
+function drawPhone() {
+  const me = S.players.find(p => p.id === S.me); if (!me) return joinForm();
+  const p = S.phase, mine = wordsOf(me.id);
+  const top = `<div class="top"><b>${esc(me.name)}</b><span class="m num" id="money"></span></div>`;
+  const plate = `<h2 id="pt"></h2><div class="plate" id="plate"></div>`;
+  if (p === 'lobby') mount('p-lobby', `<div class="phone">${top}<div class="center stack" style="margin:auto 0">${king}<h1>Du er med</h1><p>Auktionen starter, når værten er klar.</p><div id="names" class="chips" style="justify-content:center"></div></div></div>`);
+  else if (p === 'auction') mount('p-auction', `<div class="phone">${top}${lotHtml}<div class="bids"><button data-i="0"></button><button data-i="1"></button><button data-i="2"></button></div>
+    <form class="own" id="own"><input id="amt" type="number" inputmode="numeric" step="1" placeholder="Eget bud i kr." aria-label="Eget bud i kroner"><button>Byd</button></form><p id="why" class="center" style="min-height:1.5em"></p>${plate}<h2>Seneste bud</h2><ol id="feed" class="feed"></ol></div>`, () => {
+    app.querySelectorAll('[data-i]').forEach(b => b.onclick = guard(() => send(Number(b.dataset.a), b.dataset.w)));
+    $('#own').onsubmit = e => { e.preventDefault(); guard(async () => { await send(Number($('#amt').value), S.lot?.word); $('#amt').value = ''; $('#amt').blur(); })(); };
+  });
+  else if (p === 'speech') mount('p-speech', `<div class="phone">${top}${king}<h1>Lyt efter dine ord</h1><p>Vinderen bliver fundet, når talen er uploadet.</p>${plate}</div>`);
+  else mount('p-done', `<div class="phone">${top}<h1 id="win"></h1><ol id="rank" class="rank"></ol>${plate}</div>`);
+
+  text('#money', kr(me.money));
+  put('#names', S.players.map(x => `<span class="chip">${esc(x.name)}</span>`).join(''));
+  text('#pt', `Din plade: ${mine.length} af ${S.set.max} ord`);
+  const hits = hitSet();
+  put('#plate', Array.from({ length: Math.max(S.set.max, mine.length) }, (_, i) => mine[i] ? `<div class="slot full ${p === 'done' ? hits.has(mine[i].word) ? 'hit' : 'miss' : ''}"><b>${esc(mine[i].word)}</b><small>${p === 'done' ? hits.has(mine[i].word) ? 'Rigtig' : 'Ikke med' : kr(mine[i].price)}</small></div>` : '<div class="slot"></div>').join(''));
+  if (p === 'auction') {
+    lotInfo(); const l = S.lot, lead = l.by === me.id && l.state === 'open', full = mine.length >= S.set.max;
+    const why = full ? 'Din plade er fuld.' : lead ? 'Du har det højeste bud.' : me.money < l.price + S.step ? 'Du har ikke penge nok til at byde over.' : '';
+    app.querySelectorAll('[data-i]').forEach((b, i) => { const a = l.price + [S.step, S.step * 5, S.step * 10][i]; b.dataset.a = a; b.dataset.w = l.word; text(`[data-i="${i}"]`, kr(a)); b.disabled = !!why || l.state !== 'open' || !!l.paused || a > me.money; });
+    $('#own button').disabled = !!why || l.state !== 'open' || !!l.paused; text('#why', why);
+    put('#feed', S.feed.filter(f => f.type === 'bid').slice(0, 5).map(f => `<li><span>${esc(nameOf(f.by))}: ${esc(f.word)}</span><span class="num">${kr(f.price)}</span></li>`).join(''));
+  }
+  if (p === 'done') { const r = S.results.rank.find(r => r.id === me.id); text('#win', r?.place === 1 && S.sold.length ? 'Du har vundet!' : S.sold.length ? `${winners()} vinder` : 'Ingen ord blev solgt'); put('#rank', rankHtml()); }
+}
+const send = (amount, word) => api(code + '/bid', { token, amount, word });
+
+app.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.h) guard(() => host(b.dataset.h))();
+  if (b.dataset.word) guard(() => host('toggle', { word: b.dataset.word }))();
+  // Handlinger, der ikke kan fortrydes, kræver to tryk.
+  const twice = 'kick' in b.dataset ? ['Fjern?', () => host('kick', { id: b.dataset.kick })] : 'end' in b.dataset ? ['Tryk igen for at afslutte', () => host('end')] : 'again' in b.dataset ? ['Tryk igen for at slette resultatet', () => host('again')] : null;
+  if (twice) { if (b.dataset.sure) return guard(twice[1])(); const old = b.textContent; b.dataset.sure = 1; b.textContent = twice[0]; setTimeout(() => { delete b.dataset.sure; b.textContent = old; }, 3000); }
+});
+
+(async () => {
+  requestAnimationFrame(clock);
+  if (!code) return home();
+  if (isBoard) {
+    if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) { try { base = (await api('info')).lan; } catch {} try { base = sessionStorage.getItem('adresse') || base; } catch {} }
+    connect();
+  } else token ? connect() : joinForm();
+})();
+}

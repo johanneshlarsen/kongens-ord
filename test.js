@@ -1,0 +1,38 @@
+const test = require('node:test'), assert = require('node:assert');
+const { tokens, find } = require('./match'), { server } = require('./server');
+const has = (w, t) => find(w, tokens(t)).count;
+test('ord findes med danske bøjninger', () => {
+  assert.equal(has('Danmark', 'Hele Danmarks fremtid'), 1);
+  assert.equal(has('ven', 'Gode venner og en ven, men ikke vente'), 2);
+  assert.equal(has('Barn/børn', 'Børnene og et barn'), 2);
+  assert.equal(has('Gud bevare Danmark', 'GUD BEVARE DANMARK.'), 1);
+  assert.equal(has('Grønland', 'Grøn-\nland er smukt'), 1);
+  assert.equal(has('fred', 'fredag og fredelig'), 0);
+  assert.equal(has('mod', 'modig'), 0);
+});
+test('et helt spil', async t => {
+  await new Promise(r => server.listen(0, r)); const u = `http://localhost:${server.address().port}/api/`;
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const post = async (p, b = {}) => { const r = await fetch(u + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }); return { s: r.status, ...(await r.json()) }; };
+  const g = await post('create'), c = g.code, h = (a, b) => post(`${c}/host/${a}`, { token: g.host, ...b });
+  let S; const es = await fetch(`${u}${c}/events?token=${g.host}`); const rd = es.body.getReader();
+  (async () => { let buf = ''; for (;;) { const { value, done } = await rd.read().catch(() => ({ done: 1 })); if (done) return; buf += Buffer.from(value); let i; while ((i = buf.indexOf('\n\n')) >= 0) { const m = buf.slice(0, i); buf = buf.slice(i + 2); if (m.startsWith('data: ')) S = JSON.parse(m.slice(6)); } } })();
+  const wait = () => new Promise(r => setTimeout(r, 60));
+  const a = await post(`${c}/join`, { name: 'Anna' }), b = await post(`${c}/join`, { name: 'Bo' });
+  assert.equal((await post(`${c}/host/start`, { token: a.token })).s, 403);
+  await h('setup', { words: ['Danmark', 'Drage'], set: { money: 10000, max: 1, secs: 20 } });
+  assert.equal((await h('start')).s, 200); await wait();
+  const bid = (p, amount) => post(`${c}/bid`, { token: p.token, amount, word: S.lot.word });
+  assert.equal(S.players[0].money, 10000);
+  assert.equal((await bid(a, 50)).s, 400); assert.equal((await bid(a, 10100)).s, 400); assert.equal((await bid(a, 1.5e3 + .5)).s, 400);
+  assert.equal((await bid(a, 1000)).s, 200); assert.equal((await bid(b, 1050)).s, 400); assert.equal((await bid(a, 2000)).s, 400);
+  assert.equal((await bid(b, 1100)).s, 200); await wait(); const first = S.lot.word;
+  await h('hammer'); await wait(); assert.equal(S.players[1].money, 8900); assert.equal(S.players[0].money, 10000);
+  await h('hammer'); await wait(); assert.notEqual(S.lot.word, first);
+  assert.equal((await bid(b, 500)).s, 400, 'fuld plade'); assert.equal((await bid(a, 200)).s, 200);
+  await h('hammer'); await h('hammer'); await wait(); assert.equal(S.phase, 'speech');
+  await h('speech', { text: 'Kære alle sammen. ' + 'Vi ser tilbage på året der gik i Danmark. '.repeat(4) }); await wait();
+  assert.equal(S.phase, 'done');
+  const win = S.sold.find(s => s.word === 'Danmark').by; assert.deepEqual(S.results.rank.map(r => [r.id === win, r.hits, r.place]), [[true, 1, 1], [false, 0, 2]]);
+  assert.equal((await post('constructor')).s, 404); assert.equal((await h('constructor')).s, 404);
+});
