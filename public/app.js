@@ -90,6 +90,7 @@ function clock() {
     const left = l.paused || Math.max(0, l.ends - Date.now() - skew);
     bar.style.transform = `scaleX(${Math.min(1, left / l.span)})`;
     bar.parentNode.classList.toggle('hot', l.state === 'open' && left < 5000);
+    countdown(left);
     text('#secs', l.state === 'open' ? Math.ceil(left / 1000) + ' sek.' : '');
   }
   requestAnimationFrame(clock);
@@ -103,7 +104,8 @@ const HIT = 320, LAST = 1200, DOWN = [-136.7, 239.3, -46.6];
 const SWING = [[0, 0, 0, 0], [170, 9, -15, -14], [230, -60, 60, -40], [258, -88, 115, -72], [275, -99, 159, -50], [HIT, ...DOWN], [375, -130, 228, -50], [430, ...DOWN],
   [800, ...DOWN], [900, -99, 159, -50], [925, -88, 115, -72], [1000, -55, 50, -35], [LAST, 0, 0, 0]];
 let sound, muted = store.get('lyd') === 'fra', seen = null;
-function wake() { try { sound ||= new (window.AudioContext || window.webkitAudioContext)(); if (sound.state !== 'running') sound.resume(); } catch {} }
+function wake() { try { sound ||= new (window.AudioContext || window.webkitAudioContext)(); if (sound.state !== 'running') sound.resume(); } catch {}
+  if (isBoard && synth && !unlocked) { unlocked = true; if (!talking) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } } }
 function knock(delay) {
   if (muted || sound?.state !== 'running') return;
   const t = sound.currentTime + delay, out = sound.createGain(), comp = sound.createDynamicsCompressor();
@@ -120,6 +122,51 @@ function knock(delay) {
     o.connect(g).connect(out); o.start(t); o.stop(t + len + .02);
   }
 }
+
+// --- Auktionariussens stemme: browserens egen danske oplæsning ---
+const synth = window.speechSynthesis, nice = /natural|online|premium|enhanced|forbedret|siri|google/i;
+let talking = null, waiting = null, watchdog, unlocked = false, told = {};
+const danish = () => (synth?.getVoices() || []).filter(v => /^da([-_]|$)/i.test(v.lang)).sort((a, b) => nice.test(b.name) - nice.test(a.name) || /jeppe/i.test(b.name) - /jeppe/i.test(a.name));
+const voice = () => { const all = danish(), pick = store.get('stemme'); return all.find(v => v.voiceURI === pick) || all[0]; };
+function speak(line) {
+  const v = voice(); if (!v || muted) return;
+  const u = new SpeechSynthesisUtterance(line); u.voice = v; u.lang = v.lang; u.rate = 1.08;
+  const done = () => { if (talking !== u) return; clearTimeout(watchdog); talking = null; const next = waiting; waiting = null; if (next) speak(next); };
+  talking = u; u.onend = u.onerror = done; synth.speak(u);
+  // Nogle browsere glemmer at melde, at oplæsningen er slut.
+  clearTimeout(watchdog); watchdog = setTimeout(() => { synth.cancel(); done(); }, 4000 + line.length * 110);
+}
+// Er stemmen i gang, venter kun den nyeste melding, så den ikke kommer bagud.
+const say = line => { if (talking) waiting = line; else speak(line); };
+function hush() { waiting = null; talking = null; clearTimeout(watchdog); synth?.cancel(); }
+const aloud = w => w.split('/').map(x => x.trim()).join(' eller ');
+function announce() {
+  const l = S.lot, was = told;
+  told = l ? { word: l.word, state: l.state, bids: l.bids, call: 0 } : {};
+  if (!l) return;
+  if (was.word === l.word && was.state === l.state && was.bids === l.bids) { told.call = l.paused ? 0 : was.call; return; }
+  if (l.state === 'open') {
+    if (was.word !== l.word) { if (!l.bids) say(`${was.word ? 'Næste ord' : 'Første ord'} er: ${aloud(l.word)}. Hvem byder?`); }
+    else say(`${l.price} kroner fra ${nameOf(l.by)}.`);
+  } else if (was.word === l.word && was.state === 'open') {
+    hush();
+    if (l.state === 'sold') setTimeout(() => say(`Solgt til ${nameOf(l.by)}!`), HIT + 250); else setTimeout(() => say('Ingen bud. Vi går videre.'), 80);
+  }
+}
+function countdown(left) {
+  const l = S.lot; if (!isBoard || !l?.by || l.state !== 'open' || l.paused || told.word !== l.word) return;
+  const call = left < 2600 ? 2 : left < 5600 ? 1 : 0;
+  if (call > told.call) { told.call = call; say(call === 1 ? `${l.price} kroner. Første gang.` : 'Anden gang.'); }
+}
+function voiceBox() {
+  const box = $('#voice'); if (!box) return;
+  const all = danish();
+  put('#voice', all.length ? `<label for="v-pick">Auktionariussens stemme</label><div class="row"><select id="v-pick" class="grow">${all.map(v => `<option value="${esc(v.voiceURI)}"${v === voice() ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select><button data-try class="plain">Prøv stemmen</button></div>`
+    : '<p>Denne browser har ingen dansk stemme, så auktionen bliver uden oplæsning. Åbn spillet i Microsoft Edge for at få en.</p>');
+}
+synth?.addEventListener?.('voiceschanged', voiceBox);
+document.addEventListener('change', e => { if (e.target.id === 'v-pick') store.set('stemme', e.target.value); });
+
 function strike() {
   const rig = $('.rig'), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
   if (!rig || calm || document.hidden) return knock(0);
@@ -149,12 +196,12 @@ function qr(url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.
 const joinUrl = () => `${base}/${code}`;
 const stage = (main, bar = '') => `<div class="board" style="${S.phase === 'auction' ? '' : 'grid-template-columns:minmax(0,1fr)'}">${main}</div>${token && bar ? `<div class="bar">${bar}</div>` : ''}`;
 function drawBoard() {
-  gavel();
+  gavel(); announce();
   const p = S.phase;
   if (p === 'lobby') {
     mount('b-lobby', stage(`<section class="stage"><div class="lobby"><div class="qr"><div id="qr"></div><div class="big serif">${esc(code)}</div><div id="url" style="overflow-wrap:anywhere"></div></div>
       <div class="stack"><h1>Scan koden og skriv dit navn</h1><p id="cnt"></p><div id="names" class="chips"></div>
-      ${token ? `<details class="card"><summary style="font-weight:800;cursor:pointer">Ord og indstillinger</summary><form id="sf" class="stack" style="margin-top:14px"><div class="set">
+      ${token ? `<div id="voice" class="stack"></div><details class="card"><summary style="font-weight:800;cursor:pointer">Ord og indstillinger</summary><form id="sf" class="stack" style="margin-top:14px"><div class="set">
         <label>Startbeløb<input id="s-money" type="number" min="1000" step="100"></label><label>Ord pr. plade<input id="s-max" type="number" min="1" max="50"></label><label>Sekunder pr. ord<input id="s-secs" type="number" min="5" max="120"></label></div>
         <label for="s-words">Ord, ét pr. linje. Brug skråstreg til flere former: barn/børn</label><textarea id="s-words" rows="12"></textarea>
         <label>Adresse i QR-koden<input id="s-url" type="url"></label><button>Gem</button></form></details>` : ''}</div>${king}</div></section>`,
@@ -168,6 +215,7 @@ function drawBoard() {
     put('#qr', qr(joinUrl())); text('#url', joinUrl().replace(/^https?:\/\//, ''));
     text('#cnt', S.players.length ? `${S.players.length} med. Hver spiller får ${kr(S.set.money)} i spillepenge.` : 'Venter på den første spiller.');
     put('#names', S.players.map(x => token ? `<button class="chip" data-kick="${esc(x.id)}" title="Fjern spiller">${esc(x.name)}</button>` : `<span class="chip">${esc(x.name)}</span>`).join(''));
+    voiceBox();
     if (token) { $('#start').disabled = S.players.length < 2; text('#hint', S.players.length < 2 ? 'Mindst to spillere' : `${S.wordCount} ord på auktion`); }
   } else if (p === 'auction') {
     mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${auctioneer}${lotHtml}</div><div id="pls" class="cols"></div></section>
@@ -251,7 +299,8 @@ const send = (amount, word) => api(code + '/bid', { token, amount, word });
 
 app.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if ('mute' in b.dataset) { muted = !muted; store.set('lyd', muted ? 'fra' : 'til'); b.textContent = muted ? 'Slå lyd til' : 'Slå lyd fra'; }
+  if ('try' in b.dataset) { hush(); setTimeout(() => speak('1500 kroner. Første gang. Anden gang. Solgt til Anna!'), 80); }
+  if ('mute' in b.dataset) { muted = !muted; if (muted) hush(); store.set('lyd', muted ? 'fra' : 'til'); b.textContent = muted ? 'Slå lyd til' : 'Slå lyd fra'; }
   if (b.dataset.h) guard(() => host(b.dataset.h))();
   if (b.dataset.word) guard(() => host('toggle', { word: b.dataset.word }))();
   // Handlinger, der ikke kan fortrydes, kræver to tryk.
