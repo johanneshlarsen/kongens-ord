@@ -95,6 +95,47 @@ function clock() {
   requestAnimationFrame(clock);
 }
 const king = `<img class="king" src="/auktionarius.webp" alt="">`;
+
+// --- Hammerslag: armen er delt i lag, der drejer om skulder, albue og håndled ---
+const layer = n => `<img src="/auk-${n}.webp" alt="">`;
+const auctioneer = `<div class="king rig"><img class="still" src="/auktionarius.webp" alt=""><div class="moving">${layer('krop')}<div data-j="0">${layer('overarm')}<div data-j="1"><div data-j="2">${layer('haand')}</div>${layer('underarm')}</div></div>${layer('epaulet')}</div></div>`;
+const HIT = 320, LAST = 1200, DOWN = [-136.7, 239.3, -46.6];
+const SWING = [[0, 0, 0, 0], [170, 9, -15, -14], [230, -60, 60, -40], [258, -88, 115, -72], [275, -99, 159, -50], [HIT, ...DOWN], [375, -130, 228, -50], [430, ...DOWN],
+  [800, ...DOWN], [900, -99, 159, -50], [925, -88, 115, -72], [1000, -55, 50, -35], [LAST, 0, 0, 0]];
+let sound, muted = store.get('lyd') === 'fra', seen = null;
+function wake() { try { sound ||= new (window.AudioContext || window.webkitAudioContext)(); if (sound.state !== 'running') sound.resume(); } catch {} }
+function knock(delay) {
+  if (muted || sound?.state !== 'running') return;
+  const t = sound.currentTime + delay, out = sound.createGain(), comp = sound.createDynamicsCompressor();
+  out.gain.value = .9; out.connect(comp).connect(sound.destination);
+  // Træ mod træ: et kort smæld og nogle hurtigt udtonende egentoner.
+  const n = sound.createBufferSource(), buf = sound.createBuffer(1, sound.sampleRate * .06, sound.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / d.length * 9);
+  const bp = sound.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = .7;
+  n.buffer = buf; n.connect(bp).connect(out); n.start(t);
+  for (const [f, vol, len] of [[125, 1, .22], [310, .7, .13], [640, .45, .08], [1180, .25, .05]]) {
+    const o = sound.createOscillator(), g = sound.createGain();
+    o.frequency.setValueAtTime(f * 1.25, t); o.frequency.exponentialRampToValueAtTime(f, t + .03);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .002); g.gain.exponentialRampToValueAtTime(.001, t + len);
+    o.connect(g).connect(out); o.start(t); o.stop(t + len + .02);
+  }
+}
+function strike() {
+  const rig = $('.rig'), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (!rig || calm || document.hidden) return knock(0);
+  rig.classList.add('on');
+  const a = [...rig.querySelectorAll('[data-j]')].map(el => el.animate(SWING.map(k => ({ offset: k[0] / LAST, transform: `rotate(${k[1 + Number(el.dataset.j)]}deg)` })), LAST));
+  knock(HIT / 1000);
+  a[0].onfinish = () => rig.classList.remove('on');
+}
+// Slår én gang, når et ord bliver solgt, men ikke hvis siden åbnes bagefter.
+function gavel() {
+  const l = S.lot, now = l ? l.word + '|' + l.state : '';
+  if (seen === l?.word + '|open' && l?.state === 'sold') strike();
+  seen = now;
+}
+for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, wake);
+
 const lotHtml = `<div class="lot" aria-live="polite"><div class="time"><i></i></div><div class="word serif"></div><div class="price num"></div><div class="who"></div></div>`;
 function rankHtml() {
   const max = Math.max(1, ...S.results.rank.map(r => r.hits));
@@ -108,6 +149,7 @@ function qr(url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.
 const joinUrl = () => `${base}/${code}`;
 const stage = (main, bar = '') => `<div class="board" style="${S.phase === 'auction' ? '' : 'grid-template-columns:minmax(0,1fr)'}">${main}</div>${token && bar ? `<div class="bar">${bar}</div>` : ''}`;
 function drawBoard() {
+  gavel();
   const p = S.phase;
   if (p === 'lobby') {
     mount('b-lobby', stage(`<section class="stage"><div class="lobby"><div class="qr"><div id="qr"></div><div class="big serif">${esc(code)}</div><div id="url" style="overflow-wrap:anywhere"></div></div>
@@ -128,9 +170,9 @@ function drawBoard() {
     put('#names', S.players.map(x => token ? `<button class="chip" data-kick="${esc(x.id)}" title="Fjern spiller">${esc(x.name)}</button>` : `<span class="chip">${esc(x.name)}</span>`).join(''));
     if (token) { $('#start').disabled = S.players.length < 2; text('#hint', S.players.length < 2 ? 'Mindst to spillere' : `${S.wordCount} ord på auktion`); }
   } else if (p === 'auction') {
-    mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${king}${lotHtml}</div><div id="pls" class="cols"></div></section>
+    mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${auctioneer}${lotHtml}</div><div id="pls" class="cols"></div></section>
       <aside class="side"><div class="qr"><div>${qr(joinUrl())}</div><div>Kom med<br><b class="serif" style="font-size:28px">${esc(code)}</b></div></div><div><h2>Bud</h2><ol id="feed" class="feed"></ol></div></aside>`,
-      `<button data-h="pause" id="pause">Pause</button><button data-h="hammer" class="plain" id="ham"></button><span class="grow"></span><button data-end class="plain">Afslut auktionen</button>`));
+      `<button data-h="pause" id="pause">Pause</button><button data-h="hammer" class="plain" id="ham"></button><span class="grow"></span><button data-mute class="plain">${muted ? 'Slå lyd til' : 'Slå lyd fra'}</button><button data-end class="plain">Afslut auktionen</button>`));
     lotInfo(); text('#left', `${S.left} ord tilbage efter dette`);
     text('#pause', S.lot.paused ? 'Fortsæt' : 'Pause'); text('#ham', S.lot.state !== 'open' ? 'Næste ord' : S.lot.by ? 'Hammerslag nu' : 'Spring ordet over');
     put('#pls', plates()); put('#feed', S.feed.slice(0, 14).map(f => f.type === 'bid' ? `<li><span>${esc(nameOf(f.by))} byder på ${esc(f.word)}</span><span class="num">${kr(f.price)}</span></li>`
@@ -209,6 +251,7 @@ const send = (amount, word) => api(code + '/bid', { token, amount, word });
 
 app.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
+  if ('mute' in b.dataset) { muted = !muted; store.set('lyd', muted ? 'fra' : 'til'); b.textContent = muted ? 'Slå lyd til' : 'Slå lyd fra'; }
   if (b.dataset.h) guard(() => host(b.dataset.h))();
   if (b.dataset.word) guard(() => host('toggle', { word: b.dataset.word }))();
   // Handlinger, der ikke kan fortrydes, kræver to tryk.

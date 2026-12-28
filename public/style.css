@@ -73,6 +73,10 @@ label{font-weight:600;display:block}
 .sale .lot .word{font-size:clamp(38px,5.4vw,88px)}
 .hero{display:flex;align-items:center;gap:clamp(16px,3vw,40px)}.hero .king{height:clamp(170px,34vh,320px)}
 
+.rig{position:relative;aspect-ratio:572/922}.rig img,.rig .moving,.rig [data-j]{position:absolute;inset:0;width:100%;height:100%;max-width:none}
+.rig .moving{visibility:hidden}.rig.on .moving{visibility:visible}.rig.on .still{visibility:hidden}
+[data-j="0"]{transform-origin:21.853% 30.152%}[data-j="1"]{transform-origin:6.643% 28.416%}[data-j="2"]{transform-origin:9.79% 18.221%}
+
 /* telefon */
 .phone .king{height:min(40vh,320px);margin:0 auto}
 .phone{width:min(520px,100%);margin:0 auto;padding:16px 16px 40px;display:flex;flex-direction:column;gap:14px;flex:1}
