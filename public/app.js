@@ -32,12 +32,19 @@ const hitSet = () => new Set((S.results?.words || []).filter(w => w.ok).map(w =>
 const art = `<svg viewBox="0 0 900 400" overflow="visible" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
 <rect width="900" height="400" fill="#650a1b"/>
 <g fill="none" stroke-linecap="round" stroke-width="5">${[[190, 120, 74, '#ffc2b3'], [455, 84, 62, '#fff'], [720, 130, 84, '#ff6a4d']].map(([x, y, r, c]) => Array.from({ length: 16 }, (_, i) => { const a = i * Math.PI / 8, q = r * (i % 2 ? .72 : 1); return `<path stroke="${c}" d="M${(x + Math.cos(a) * r * .28).toFixed(1)} ${(y + Math.sin(a) * r * .28).toFixed(1)}L${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}"/>`; }).join('')).join('')}</g>
-<path d="M-2000 330H0q220-40 450-24t450-8h2000v102H-2000z" fill="#4c0613"/></svg><img src="/auktionarius.webp" alt="Tegning af kongen som auktionarius">`;
+<path d="M-2000 330H0q220-40 450-24t450-8h2000v102H-2000z" fill="#4c0613"/></svg><div class="fig" role="img" aria-label="Tegning af kongen som auktionarius, der slår med hammeren"></div>`;
 function home() {
-  app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in stack"><h1>Kongens ord</h1>
-  <p>Køb ordene på auktion. Den, der har flest ord med i kongens nytårstale, vinder.</p>
+  app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in wide"><div class="stack"><h1>Kongens ord</h1>
+  <p class="lead">Gæt, hvad kongen siger i nytårstalen, og køb ordene på auktion, før dine venner gør det.</p>
   <form id="go" class="stack"><label for="c">Spilkode</label><input id="c" class="code" maxlength="4" autocomplete="off" autocapitalize="characters" required><button style="width:100%">Deltag</button></form>
-  <button id="new" class="plain" style="width:100%">Opret nyt spil</button></div></div>`;
+  <button id="new" class="plain" style="width:100%">Opret nyt spil</button></div>
+  <section class="how"><h2 class="serif">Sådan spiller I</h2><ol>${[
+    ['Saml vennerne', 'Én opretter spillet på en computer eller et tv. Resten scanner QR-koden med telefonen og skriver deres navn.'],
+    ['Byd på ordene', 'Alle får 10.000 kr. i spillepenge. Ordene kommer på auktion ét ad gangen, og højeste bud får ordet, når hammeren falder.'],
+    ['Fyld din plade', 'Du kan købe op til 10 ord. Brug pengene klogt: Er du sikker på "Danmark", er de andre det nok også.'],
+    ['Hør talen, og find vinderen', 'Upload talens tekst bagefter. Flest rigtige ord vinder, og står det lige, vinder den med flest penge tilbage.'],
+  ].map(([t, d]) => `<li><h3>${t}</h3><p>${d}</p></li>`).join('')}</ol><p class="lead">Der spilles kun om spillepenge.</p></section></div></div>`;
+  parade();
   $('#go').onsubmit = e => { e.preventDefault(); location.href = '/' + encodeURIComponent($('#c').value.trim().toUpperCase()); };
   $('#new').onclick = guard(async () => { const g = await api('create', {}); store.set('host-' + g.code, g.host); location.href = '/tavle/' + g.code; });
 }
@@ -45,6 +52,7 @@ function joinForm() {
   mode = 'join';
   app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in stack"><h1>Hvad hedder du?</h1>
   <form id="jf" class="stack"><label for="n">Dit navn</label><input id="n" maxlength="16" autocomplete="given-name" required><button style="width:100%">Kom med i spil ${esc(code)}</button></form></div></div>`;
+  parade();
   $('#jf').onsubmit = e => { e.preventDefault(); guard(async () => { const r = await api(code + '/join', { name: $('#n').value }); token = r.token; store.set(key, token); connect(); })(); };
 }
 
@@ -167,12 +175,21 @@ function voiceBox() {
 synth?.addEventListener?.('voiceschanged', voiceBox);
 document.addEventListener('change', e => { if (e.target.id === 'v-pick') store.set('stemme', e.target.value); });
 
+const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
+// Forsiden: kongen slår igen og igen, uden lyd.
+function parade() {
+  const fig = $('.fig'); fig.innerHTML = auctioneer;
+  const rig = fig.firstChild, loop = () => { if (!rig.isConnected) return; if (!document.hidden && !calm()) swing(rig); setTimeout(loop, 3200); };
+  Promise.all([...rig.querySelectorAll('img')].map(i => i.decode().catch(() => {}))).then(() => setTimeout(loop, 900));
+}
 function strike() {
-  const rig = $('.rig'), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-  if (!rig || calm || document.hidden) return knock(0);
+  const rig = $('.rig');
+  if (!rig || calm() || document.hidden) return knock(0);
+  swing(rig); knock(HIT / 1000);
+}
+function swing(rig) {
   rig.classList.add('on');
   const a = [...rig.querySelectorAll('[data-j]')].map(el => el.animate(SWING.map(k => ({ offset: k[0] / LAST, transform: `rotate(${k[1 + Number(el.dataset.j)]}deg)` })), LAST));
-  knock(HIT / 1000);
   a[0].onfinish = () => rig.classList.remove('on');
 }
 // Slår én gang, når et ord bliver solgt, men ikke hvis siden åbnes bagefter.
