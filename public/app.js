@@ -34,7 +34,7 @@ const art = `<svg viewBox="0 0 900 400" overflow="visible" preserveAspectRatio="
 <g fill="none" stroke-linecap="round" stroke-width="5">${[[190, 120, 74, '#ffc2b3'], [455, 84, 62, '#fff'], [720, 130, 84, '#ff6a4d']].map(([x, y, r, c]) => Array.from({ length: 16 }, (_, i) => { const a = i * Math.PI / 8, q = r * (i % 2 ? .72 : 1); return `<path stroke="${c}" d="M${(x + Math.cos(a) * r * .28).toFixed(1)} ${(y + Math.sin(a) * r * .28).toFixed(1)}L${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}"/>`; }).join('')).join('')}</g>
 <path d="M-2000 330H0q220-40 450-24t450-8h2000v102H-2000z" fill="#4c0613"/></svg><div class="fig" role="img" aria-label="Tegning af kongen som auktionarius, der slår med hammeren"></div>`;
 function home() {
-  app.innerHTML = `<div class="home"><div class="sky">${art}</div><div class="in wide"><div class="stack"><h1>Kongens ord</h1>
+  app.innerHTML = `<div class="home"><div class="sky live">${art}${demoHtml}</div><div class="in wide"><div class="stack"><h1>Kongens ord</h1>
   <p class="lead">Gæt, hvad kongen siger i nytårstalen, og køb ordene på auktion, før dine venner gør det.</p>
   <form id="go" class="stack"><label for="c">Spilkode</label><input id="c" class="code" maxlength="4" autocomplete="off" autocapitalize="characters" required><button style="width:100%">Deltag</button></form>
   <button id="new" class="plain" style="width:100%">Opret nyt spil</button></div>
@@ -44,7 +44,7 @@ function home() {
     ['Fyld din plade', 'Du kan købe op til 10 ord. Brug pengene klogt: Er du sikker på "Danmark", er de andre det nok også.'],
     ['Hør talen, og find vinderen', 'Upload talens tekst bagefter. Flest rigtige ord vinder, og står det lige, vinder den med flest penge tilbage.'],
   ].map(([t, d]) => `<li><h3>${t}</h3><p>${d}</p></li>`).join('')}</ol><p class="lead">Der spilles kun om spillepenge.</p></section></div></div>`;
-  parade();
+  demo();
   $('#go').onsubmit = e => { e.preventDefault(); location.href = '/' + encodeURIComponent($('#c').value.trim().toUpperCase()); };
   $('#new').onclick = guard(async () => { const g = await api('create', {}); store.set('host-' + g.code, g.host); location.href = '/tavle/' + g.code; });
 }
@@ -182,6 +182,72 @@ function parade() {
   const rig = fig.firstChild, loop = () => { if (!rig.isConnected) return; if (!document.hidden && !calm()) swing(rig); setTimeout(loop, 3200); };
   Promise.all([...rig.querySelectorAll('img')].map(i => i.decode().catch(() => {}))).then(() => setTimeout(loop, 900));
 }
+
+// --- Demo på forsiden: et helt spil, der spiller sig selv ---
+const demoHtml = `<div class="demo"><div class="d-king"></div><div class="d-side"><div class="card d-card" id="d-card"></div><div class="d-pl" id="d-pl"></div>
+  <div class="row"><button id="d-snd">Se demoen med lyd</button><span>Eksempel med opdigtede spillere og tale</span></div></div></div>`;
+function tone(f, at, len, vol, type = 'triangle') {
+  if (muted || sound?.state !== 'running') return;
+  const t = sound.currentTime + at, o = sound.createOscillator(), g = sound.createGain();
+  o.type = type; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(g).connect(sound.destination); o.start(t); o.stop(t + len + .02);
+}
+const sfx = {
+  join: i => tone([523, 659, 784][i], 0, .25, .25), bid: n => { tone(620 + n * 70, 0, .1, .22); tone(930 + n * 105, .07, .16, .18); },
+  hit: () => { tone(880, 0, .5, .2, 'sine'); tone(1320, .05, .5, .12, 'sine'); }, miss: () => { tone(220, 0, .22, .25); tone(165, .16, .35, .25); },
+  win: () => [[523, 0], [523, .16], [523, .32], [784, .48], [659, .8], [784, .96]].forEach(([f, t], i) => { tone(f, t, i > 2 ? .6 : .18, .22); tone(f / 2, t, i > 2 ? .6 : .18, .14); }),
+};
+const SALES = [
+  { word: 'Danmark', bids: [[0, 1000], [1, 2500], [2, 3500], [1, 4200]], slow: true },
+  { word: 'Drage', bids: [[2, 300]] },
+  { word: 'Håb', bids: [[1, 500], [0, 900]] },
+  { word: 'Fremtid', bids: [[0, 700]] },
+];
+const TALE = [['Vi kan være stolte af det, vi har sammen i '], ['Danmark', 1], ['. Lad os gå ind i det nye år med '], ['håb', 0], [' og med tillid til '], ['fremtiden', 0], ['.']];
+let demoRun = 0;
+function demo() {
+  $('.d-king').innerHTML = auctioneer; muted = true;
+  const btn = $('#d-snd'), here = $('.demo'), steps = [...document.querySelectorAll('.how li')];
+  const play = async () => {
+    const run = ++demoRun, loud = !muted, P = ['Anna', 'Bo', 'Carla'].map(n => ({ n, m: 10000, w: [], on: false, ok: 0 }));
+    const stop = () => run !== demoRun || !here.isConnected;
+    const nap = ms => new Promise((ok, no) => setTimeout(() => stop() ? no('stop') : ok(), ms));
+    // Med stemme på venter handlingen, til replikken er sagt.
+    const quiet = async () => { for (let i = 0; i < 50 && (talking || waiting); i++) await nap(100); };
+    const step = n => steps.forEach((li, i) => li.classList.toggle('on', i === n));
+    const card = (html, cls = '') => { $('#d-card').className = 'card d-card ' + cls; put('#d-card', html); };
+    const people = lead => put('#d-pl', P.map((p, i) => `<div class="${i === lead ? 'lead' : ''}" style="${p.on ? '' : 'visibility:hidden'}"><b>${p.n}</b><span class="num">${kr(p.m)}</span><ul>${p.w.map(w => `<li class="${w.r === undefined ? '' : w.r ? 'yes' : 'no'}">${w.t}</li>`).join('')}</ul></div>`).join(''));
+    const sale = (w, price, who, sold) => card(`<small>${sold ? 'Solgt!' : 'På auktion nu'}</small><div class="serif d-word">${w}</div><div class="num d-price">${price ? kr(price) : 'Hvem byder?'}</div><div>${who || '&nbsp;'}</div>`, sold ? 'sold' : '');
+    try {
+      hush(); step(0); people();
+      card(`<div class="d-qr"><div>${qr(location.origin)}</div><div><div class="serif d-word" style="font-size:30px">Scan, og skriv dit navn</div><p>Telefonen er din budknap.</p></div></div>`);
+      say('Velkommen til auktion over kongens ord!'); await nap(900);
+      for (const i of [0, 1, 2]) { P[i].on = true; people(); sfx.join(i); await nap(650); }
+      await quiet(); await nap(500);
+      for (const x of SALES) {
+        step(x.slow ? 1 : 2); sale(x.word); say(`${x.word}. Hvem byder?`); await nap(x.slow ? 1300 : 900); await quiet();
+        let last, n = 0;
+        for (const [i, price] of x.bids) { last = [i, price]; sale(x.word, price, `${P[i].n} fører`); people(i); sfx.bid(n++); say(`${price} kroner fra ${P[i].n}.`); await nap(loud ? 750 : 900); }
+        await quiet();
+        if (x.slow) for (const c of ['Første gang', 'Anden gang']) { sale(x.word, last[1], c + '…'); say(c + '.'); await nap(1000); await quiet(); }
+        strike(); await nap(HIT);
+        const p = P[last[0]]; p.m -= last[1]; p.w.push({ t: x.word }); sale(x.word, last[1], `Solgt til ${p.n}`, true); people();
+        await nap(300); say(`Solgt til ${p.n}!`); await nap(1500); await quiet();
+      }
+      step(3); const said = [];
+      const tale = () => card(`<small>Kongens nytårstale (opdigtet eksempel)</small><p class="serif d-tale">${TALE.map(([t, i]) => i === undefined ? t : `<mark class="${said.includes(t) ? 'on' : ''}">${t}</mark>`).join('')}</p>`);
+      tale(); say('Så lytter vi til talen.'); await nap(1800); await quiet();
+      for (const [t, i] of TALE) if (i !== undefined) { said.push(t); tale(); const w = P[i].w.find(w => t.toLowerCase().startsWith(w.t.toLowerCase())); w.r = true; people(i); sfx.hit(); await nap(1000); }
+      P[2].w[0].r = false; people(); sfx.miss(); say('Ingen drage i år.'); await nap(1500); await quiet();
+      card('<small>To rigtige ord</small><div class="serif d-word">Anna vinder!</div><div>Bo fik ét, og Carla satsede på en drage.</div>', 'sold'); people(0); sfx.win(); strike(); await nap(1300); say('Anna har vundet!'); await nap(4200); await quiet();
+      if (loud) { muted = true; btn.textContent = 'Afspil igen med lyd'; await nap(5000); }
+      play();
+    } catch (e) { if (e !== 'stop') throw e; }
+  };
+  btn.onclick = () => { muted = !muted; btn.textContent = muted ? 'Se demoen med lyd' : 'Slå lyd fra'; if (muted) hush(); else { wake(); play(); } };
+  const pause = () => { if (!here.isConnected) return; if (document.hidden) { demoRun++; hush(); } else { muted = true; btn.textContent = 'Se demoen med lyd'; play(); } };
+  document.addEventListener('visibilitychange', pause); play();
+}
 function strike() {
   const rig = $('.rig');
   if (!rig || calm() || document.hidden) return knock(0);
@@ -198,7 +264,7 @@ function gavel() {
   if (seen === l?.word + '|open' && l?.state === 'sold') strike();
   seen = now;
 }
-for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, wake);
+for (const e of ['pointerdown', 'click', 'keydown']) document.addEventListener(e, wake);
 
 const lotHtml = `<div class="lot" aria-live="polite"><div class="time"><i></i></div><div class="word serif"></div><div class="price num"></div><div class="who"></div></div>`;
 function rankHtml() {

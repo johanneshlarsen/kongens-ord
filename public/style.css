@@ -38,6 +38,19 @@ label{font-weight:600;display:block}
 .how h3{font-size:19px}.how li p{margin-top:2px;max-width:58ch}
 @media(max-width:760px){.home .wide{grid-template-columns:minmax(0,1fr)}}
 
+.sky.live{padding:clamp(20px,4vw,44px) 16px}.live>svg{position:absolute;inset:0;height:100%;opacity:.55}
+.demo{position:relative;display:grid;grid-template-columns:auto minmax(0,560px);gap:clamp(12px,4vw,56px);justify-content:center;align-items:center}
+.demo .king{--k:clamp(320px,52vh,470px)}.d-side{display:grid;gap:12px}
+.d-card{height:236px;display:flex;flex-direction:column;justify-content:center;text-align:center;font-size:18px;font-weight:600;overflow:hidden}.d-card.sold{background:var(--blush)}
+.d-card small{font-size:15px;color:var(--mute)}.d-word{font-size:clamp(44px,6vw,68px);margin:4px 0 8px}.d-price{font-size:30px;font-weight:800}
+.d-qr{display:grid;grid-template-columns:150px minmax(0,1fr);gap:20px;align-items:center;text-align:left}.d-qr svg{display:block;width:100%;height:auto}
+.d-tale{font-size:clamp(19px,2.4vw,25px);line-height:1.4;margin-top:8px}.d-tale mark{background:none;color:inherit;border-radius:5px;padding:0 2px;transition:background .3s}.d-tale mark.on{background:var(--ok);color:#fff}
+.d-pl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.d-pl>div{background:var(--red);border-radius:12px;padding:10px 12px;height:126px}.d-pl>.lead{background:#fff;color:var(--ink)}
+.d-pl b,.d-pl span{display:block}.d-pl ul{list-style:none;margin:6px 0 0;padding:0;font-size:15px;font-weight:600}.d-pl li{border-radius:5px;padding:0 6px;margin:2px -6px}.d-pl .yes{background:var(--ok);color:#fff}.d-pl .no{text-decoration:line-through;opacity:.7}
+.demo .row{font-size:14px}
+.how li{transition:background .3s;border-radius:8px}.how li.on{background:var(--deep)}.how li::before{padding-left:10px}
+@media(max-width:760px){.demo{grid-template-columns:minmax(0,1fr);gap:0}.demo .king{--k:300px;margin:0 auto -84px}.d-side{position:relative}.d-card{height:212px}.d-qr{grid-template-columns:112px minmax(0,1fr)}.d-pl span{font-size:15px}}
+
 /* tavle */
 .board{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px}
 .stage{padding:clamp(20px,3vw,44px);display:flex;flex-direction:column;gap:22px}
