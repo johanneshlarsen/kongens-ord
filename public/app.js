@@ -138,7 +138,7 @@ const danish = () => (synth?.getVoices() || []).filter(v => /^da([-_]|$)/i.test(
 const voice = () => { const all = danish(), pick = store.get('stemme'); return all.find(v => v.voiceURI === pick) || all[0]; };
 function speak(line) {
   const v = voice(); if (!v || muted) return;
-  const u = new SpeechSynthesisUtterance(line); u.voice = v; u.lang = v.lang; u.rate = 1.08;
+  const u = new SpeechSynthesisUtterance(line); u.voice = v; u.lang = v.lang; u.rate = .92; u.pitch = .8; // langsomt og højtideligt
   const done = () => { if (talking !== u) return; clearTimeout(watchdog); talking = null; const next = waiting; waiting = null; if (next) speak(next); };
   talking = u; u.onend = u.onerror = done; synth.speak(u);
   // Nogle browsere glemmer at melde, at oplæsningen er slut.
@@ -148,17 +148,22 @@ function speak(line) {
 const say = line => { if (talking) waiting = line; else speak(line); };
 function hush() { waiting = null; talking = null; clearTimeout(watchdog); synth?.cancel(); }
 const aloud = w => w.split('/').map(x => x.trim()).join(' eller ');
+const pick = (list, n) => list[n % list.length];
 function announce() {
-  const l = S.lot, was = told;
-  told = l ? { word: l.word, state: l.state, bids: l.bids, call: 0 } : {};
+  const l = S.lot, was = told, phase = S.phase, moved = was.phase && was.phase !== phase;
+  told = l ? { phase, word: l.word, state: l.state, bids: l.bids, call: 0 } : { phase };
+  if (moved && phase === 'speech') { hush(); setTimeout(() => say('Auktionen er slut. Nu venter vi på nytårstalen.'), 300); }
+  if (moved && phase === 'done' && S.sold.length) { hush(); sfx.win(); setTimeout(() => say(`Mine damer og herrer. Vinderen er: ${winners()}! Gud bevare auktionen!`), 1500); }
   if (!l) return;
   if (was.word === l.word && was.state === l.state && was.bids === l.bids) { told.call = l.paused ? 0 : was.call; return; }
   if (l.state === 'open') {
-    if (was.word !== l.word) { if (!l.bids) say(`${was.word ? 'Næste ord' : 'Første ord'} er: ${aloud(l.word)}. Hvem byder?`); }
+    if (was.word !== l.word) { if (!l.bids && !l.paused) {
+        sfx.fanfare(); const intro = was.word ? pick(['Næste ord er', 'Vi går videre til', 'Og nu, et fornemt ord', 'Så er vi nået til'], S.sold.length) : 'Mine damer og herrer. Velkommen til auktion. Første ord er';
+        setTimeout(() => { if (told.word === l.word && told.state === 'open' && !told.bids) say(`${intro}: ${aloud(l.word)}. Hvem byder?`); }, 850); } }
     else say(`${l.price} kroner fra ${nameOf(l.by)}.`);
   } else if (was.word === l.word && was.state === 'open') {
     hush();
-    if (l.state === 'sold') setTimeout(() => say(`Solgt til ${nameOf(l.by)}!`), HIT + 250); else setTimeout(() => say('Ingen bud. Vi går videre.'), 80);
+    if (l.state === 'sold') setTimeout(() => say(`Solgt til ${nameOf(l.by)}!`), HIT + 250); else setTimeout(() => say('Ingen bud? Så går vi videre.'), 80);
   }
 }
 function countdown(left) {
@@ -193,6 +198,7 @@ function tone(f, at, len, vol, type = 'triangle') {
   o.connect(g).connect(sound.destination); o.start(t); o.stop(t + len + .02);
 }
 const sfx = {
+  fanfare: () => [[392, 0, .14], [523, .15, .14], [659, .3, .14], [784, .45, .5]].forEach(([f, t, n]) => { tone(f, t, n, .13, 'sawtooth'); tone(f / 2, t, n, .16); }),
   join: i => tone([523, 659, 784][i], 0, .25, .25), bid: n => { tone(620 + n * 70, 0, .1, .22); tone(930 + n * 105, .07, .16, .18); },
   hit: () => { tone(880, 0, .5, .2, 'sine'); tone(1320, .05, .5, .12, 'sine'); }, miss: () => { tone(220, 0, .22, .25); tone(165, .16, .35, .25); },
   win: () => [[523, 0], [523, .16], [523, .32], [784, .48], [659, .8], [784, .96]].forEach(([f, t], i) => { tone(f, t, i > 2 ? .6 : .18, .22); tone(f / 2, t, i > 2 ? .6 : .18, .14); }),
@@ -221,11 +227,11 @@ function demo() {
     try {
       hush(); step(0); people();
       card(`<div class="d-qr"><div>${qr(location.origin)}</div><div><div class="serif d-word" style="font-size:30px">Scan, og skriv dit navn</div><p>Telefonen er din budknap.</p></div></div>`);
-      say('Velkommen til auktion over kongens ord!'); await nap(900);
+      say('Mine damer og herrer. Velkommen til auktion!'); await nap(900);
       for (const i of [0, 1, 2]) { P[i].on = true; people(); sfx.join(i); await nap(650); }
       await quiet(); await nap(500);
       for (const x of SALES) {
-        step(x.slow ? 1 : 2); sale(x.word); say(`${x.word}. Hvem byder?`); await nap(x.slow ? 1300 : 900); await quiet();
+        step(x.slow ? 1 : 2); sale(x.word); sfx.fanfare(); await nap(loud ? 850 : 300); say(`${x.word}. Hvem byder?`); await nap(x.slow ? 1000 : 700); await quiet();
         let last, n = 0;
         for (const [i, price] of x.bids) { last = [i, price]; sale(x.word, price, `${P[i].n} fører`); people(i); sfx.bid(n++); say(`${price} kroner fra ${P[i].n}.`); await nap(loud ? 750 : 900); }
         await quiet();
@@ -239,7 +245,7 @@ function demo() {
       tale(); say('Så lytter vi til talen.'); await nap(1800); await quiet();
       for (const [t, i] of TALE) if (i !== undefined) { said.push(t); tale(); const w = P[i].w.find(w => t.toLowerCase().startsWith(w.t.toLowerCase())); w.r = true; people(i); sfx.hit(); await nap(1000); }
       P[2].w[0].r = false; people(); sfx.miss(); say('Ingen drage i år.'); await nap(1500); await quiet();
-      card('<small>To rigtige ord</small><div class="serif d-word">Anna vinder!</div><div>Bo fik ét, og Carla satsede på en drage.</div>', 'sold'); people(0); sfx.win(); strike(); await nap(1300); say('Anna har vundet!'); await nap(4200); await quiet();
+      card('<small>To rigtige ord</small><div class="serif d-word">Anna vinder!</div><div>Bo fik ét, og Carla satsede på en drage.</div>', 'sold'); people(0); sfx.win(); strike(); await nap(1300); say('Vinderen er Anna! Gud bevare auktionen!'); await nap(4200); await quiet();
       if (loud) { muted = true; btn.textContent = 'Afspil igen med lyd'; await nap(5000); }
       play();
     } catch (e) { if (e !== 'stop') throw e; }
@@ -382,7 +388,7 @@ const send = (amount, word) => api(code + '/bid', { token, amount, word });
 
 app.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if ('try' in b.dataset) { hush(); setTimeout(() => speak('1500 kroner. Første gang. Anden gang. Solgt til Anna!'), 80); }
+  if ('try' in b.dataset) { hush(); setTimeout(() => speak('Mine damer og herrer. 1500 kroner. Første gang. Anden gang. Solgt til Anna!'), 80); }
   if ('mute' in b.dataset) { muted = !muted; if (muted) hush(); store.set('lyd', muted ? 'fra' : 'til'); b.textContent = muted ? 'Slå lyd til' : 'Slå lyd fra'; }
   if (b.dataset.h) guard(() => host(b.dataset.h))();
   if (b.dataset.word) guard(() => host('toggle', { word: b.dataset.word }))();
