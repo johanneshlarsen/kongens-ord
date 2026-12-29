@@ -182,7 +182,7 @@ function lan() {
   const score = x => (/^192\.168\./.test(x.ip) ? 4 : /^10\./.test(x.ip) ? 3 : 1) - (/veth|docker|vEthernet|vbox|vmnet|utun|tun|wsl/i.test(x.n) ? 5 : 0);
   return all.sort((a, b) => score(b) - score(a))[0]?.ip || 'localhost';
 }
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.webp': 'image/webp' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.webp': 'image/webp', '.mp3': 'audio/mpeg', '.json': 'application/json' };
 const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
 async function body(req) {
   const parts = []; let n = 0;
@@ -194,9 +194,9 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x'), seg = url.pathname.split('/').filter(Boolean);
     if (seg[0] !== 'api') {
-      const isFile = /\.(js|css|webp)$/.test(url.pathname), file = path.join(PUB, isFile ? path.normalize(url.pathname) : 'index.html');
+      const isFile = /\.(js|css|webp|mp3|json)$/.test(url.pathname), file = path.join(PUB, isFile ? path.normalize(url.pathname) : 'index.html');
       if (!file.startsWith(PUB + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end('Findes ikke'); }
-      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] + (file.endsWith('.webp') ? '' : '; charset=utf-8'), 'cache-control': 'no-cache' });
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] + (/\.(webp|mp3)$/.test(file) ? '' : '; charset=utf-8'), 'cache-control': file.endsWith('.mp3') ? 'public, max-age=3600' : 'no-cache' });
       return fs.createReadStream(file).pipe(res);
     }
     if (req.method === 'POST' && !/^application\/json/.test(req.headers['content-type'] || '')) throw new Fail('Ugyldig forespørgsel.', 415);

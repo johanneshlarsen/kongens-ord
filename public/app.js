@@ -113,7 +113,14 @@ const SWING = [[0, 0, 0, 0], [170, 9, -15, -14], [230, -60, 60, -40], [258, -88,
   [800, ...DOWN], [900, -99, 159, -50], [925, -88, 115, -72], [1000, -55, 50, -35], [LAST, 0, 0, 0]];
 let sound, muted = store.get('lyd') === 'fra', seen = null;
 function wake() { try { sound ||= new (window.AudioContext || window.webkitAudioContext)(); if (sound.state !== 'running') sound.resume(); } catch {}
-  if (isBoard && synth && !unlocked) { unlocked = true; if (!talking) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } } }
+  library.then(warm);
+}
+let warmed = false;
+// Hent de faste replikker på forhånd, så de kommer uden forsinkelse.
+async function warm() {
+  if (warmed || !index || !sound) return; warmed = true;
+  for (const k of Object.keys(index).filter(k => !/^(fra |solgt til )/.test(k)).filter(k => /kroner$/.test(k) ? isBoard : index[k] < 100 || /^første/.test(k))) await clip(k);
+}
 function knock(delay) {
   if (muted || sound?.state !== 'running') return;
   const t = sound.currentTime + delay, out = sound.createGain(), comp = sound.createDynamicsCompressor();
@@ -131,54 +138,72 @@ function knock(delay) {
   }
 }
 
-// --- Auktionariussens stemme: browserens egen danske oplæsning ---
-const synth = window.speechSynthesis, nice = /natural|online|premium|enhanced|forbedret|siri|google/i;
-let talking = null, waiting = null, watchdog, unlocked = false, told = {};
-const danish = () => (synth?.getVoices() || []).filter(v => /^da([-_]|$)/i.test(v.lang)).sort((a, b) => nice.test(b.name) - nice.test(a.name) || /jeppe/i.test(b.name) - /jeppe/i.test(a.name));
-const voice = () => { const all = danish(), pick = store.get('stemme'); return all.find(v => v.voiceURI === pick) || all[0]; };
-function speak(line) {
-  const v = voice(); if (!v || muted) return;
-  const u = new SpeechSynthesisUtterance(line); u.voice = v; u.lang = v.lang; u.rate = .92; u.pitch = .8; // langsomt og højtideligt
-  const done = () => { if (talking !== u) return; clearTimeout(watchdog); talking = null; const next = waiting; waiting = null; if (next) speak(next); };
-  talking = u; u.onend = u.onerror = done; synth.speak(u);
-  // Nogle browsere glemmer at melde, at oplæsningen er slut.
-  clearTimeout(watchdog); watchdog = setTimeout(() => { synth.cancel(); done(); }, 4000 + line.length * 110);
+// --- Auktionariussens stemme: færdige lydfiler, så den er ens på alle enheder ---
+// En replik er en liste af stykker, som ligger i /lyd. Navne og ord uden lydfil bliver sprunget over.
+let index = null, talking = null, waiting = null, told = {};
+const clips = new Map();
+const clipKey = t => t.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, '').trim();
+const library = fetch('/lyd/indhold.json').then(r => r.json()).then(j => { index = j; voiceBox(); }).catch(() => {});
+const has = t => !!index && Object.hasOwn(index, clipKey(t));
+function clip(t) {
+  const k = clipKey(t);
+  if (!has(t) || !sound) return Promise.resolve(null);
+  if (!clips.has(k)) clips.set(k, fetch(`/lyd/${index[k]}.mp3`).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => new Promise((ok, no) => sound.decodeAudioData(b, ok, no))).catch(() => { clips.delete(k); return null; }));
+  return clips.get(k);
+}
+// "Mads P" bliver til "Mads", hvis det hele navn ikke er indlæst.
+const spoken = name => [name, name.split(/[\s-]+/)[0]].find(n => has(`Solgt til ${n}!`));
+const from = id => { const n = spoken(nameOf(id)); return n ? [`fra ${n}.`] : []; };
+const soldTo = name => { const n = spoken(name); return [n ? `Solgt til ${n}!` : 'Solgt!']; };
+const amount = n => has(`${n} kroner`) ? `${n} kroner` : 'Nyt bud';
+async function speak(line) {
+  if (muted || !sound) return;
+  const me = talking = { nodes: [] };
+  if (sound.state !== 'running') await Promise.race([sound.resume().catch(() => {}), new Promise(ok => setTimeout(ok, 500))]);
+  if (talking !== me) return;
+  if (sound.state !== 'running') { talking = null; return; }
+  const parts = (await Promise.race([Promise.all(line.map(clip)), new Promise(ok => setTimeout(ok, 4000, []))])).filter(Boolean);
+  if (talking !== me) return;
+  let t = sound.currentTime + .03;
+  for (const b of parts) { const n = sound.createBufferSource(); n.buffer = b; n.connect(sound.destination); n.start(t); me.nodes.push(n); t += b.duration + .05; }
+  setTimeout(() => { if (talking !== me) return; talking = null; const next = waiting; waiting = null; if (next) speak(next); }, (t - sound.currentTime) * 1000);
 }
 // Er stemmen i gang, venter kun den nyeste melding, så den ikke kommer bagud.
-const say = line => { if (talking) waiting = line; else speak(line); };
-function hush() { waiting = null; talking = null; clearTimeout(watchdog); synth?.cancel(); }
-const aloud = w => w.split('/').map(x => x.trim()).join(' eller ');
+const say = (...line) => { if (talking) waiting = line; else speak(line); };
+function hush() { waiting = null; talking?.nodes.forEach(n => { try { n.stop(); } catch {} }); talking = null; }
+const aloud = w => w.split('/').map(x => x.trim()).join(' eller ') + '.';
 const pick = (list, n) => list[n % list.length];
 function announce() {
   const l = S.lot, was = told, phase = S.phase, moved = was.phase && was.phase !== phase;
   told = l ? { phase, word: l.word, state: l.state, bids: l.bids, call: 0 } : { phase };
   if (moved && phase === 'speech') { hush(); setTimeout(() => say('Auktionen er slut. Nu venter vi på nytårstalen.'), 300); }
-  if (moved && phase === 'done' && S.sold.length) { hush(); sfx.win(); setTimeout(() => say(`Mine damer og herrer. Vinderen er: ${winners()}! Gud bevare auktionen!`), 1500); }
+  if (moved && phase === 'done' && S.sold.length) {
+    const best = S.results.rank.filter(x => x.place === 1).map(x => spoken(nameOf(x.id))).filter(Boolean);
+    hush(); sfx.win(); setTimeout(() => say('Mine damer og herrer.', ...(best.length ? ['Førstepladsen går til:', ...best.flatMap((n, i) => i ? ['og', `${n}!`] : [`${n}!`])] : []), 'Gud bevare auktionen!'), 1500);
+  }
   if (!l) return;
   if (was.word === l.word && was.state === l.state && was.bids === l.bids) { told.call = l.paused ? 0 : was.call; return; }
   if (l.state === 'open') {
     if (was.word !== l.word) { if (!l.bids && !l.paused) {
-        sfx.fanfare(); const intro = was.word ? pick(['Næste ord er', 'Vi går videre til', 'Og nu, et fornemt ord', 'Så er vi nået til'], S.sold.length) : 'Mine damer og herrer. Velkommen til auktion. Første ord er';
-        setTimeout(() => { if (told.word === l.word && told.state === 'open' && !told.bids) say(`${intro}: ${aloud(l.word)}. Hvem byder?`); }, 850); } }
-    else say(`${l.price} kroner fra ${nameOf(l.by)}.`);
+      sfx.fanfare(); const intro = was.word ? [pick(['Næste ord er:', 'Vi går videre til:', 'Og nu, et fornemt ord:', 'Så er vi nået til:'], S.sold.length)] : ['Mine damer og herrer.', 'Velkommen til auktion!', 'Første ord er:'];
+      if (sound) clip(aloud(l.word));
+      setTimeout(() => { if (told.word === l.word && told.state === 'open' && !told.bids) say(...intro, aloud(l.word), 'Hvem byder?'); }, 850); } }
+    else say(amount(l.price), ...from(l.by));
   } else if (was.word === l.word && was.state === 'open') {
     hush();
-    if (l.state === 'sold') setTimeout(() => say(`Solgt til ${nameOf(l.by)}!`), HIT + 250); else setTimeout(() => say('Ingen bud? Så går vi videre.'), 80);
+    if (l.state === 'sold') setTimeout(() => say(...soldTo(nameOf(l.by))), HIT + 250); else setTimeout(() => say('Ingen bud? Så går vi videre.'), 80);
   }
 }
 function countdown(left) {
   const l = S.lot; if (!isBoard || !l?.by || l.state !== 'open' || l.paused || told.word !== l.word) return;
   const call = left < 2600 ? 2 : left < 5600 ? 1 : 0;
-  if (call > told.call) { told.call = call; say(call === 1 ? `${l.price} kroner. Første gang.` : 'Anden gang.'); }
+  if (call > told.call) { told.call = call; say(...(call === 1 ? [amount(l.price), 'Første gang.'] : ['Anden gang.'])); }
 }
 function voiceBox() {
-  const box = $('#voice'); if (!box) return;
-  const all = danish();
-  put('#voice', all.length ? `<label for="v-pick">Auktionariussens stemme</label><div class="row"><select id="v-pick" class="grow">${all.map(v => `<option value="${esc(v.voiceURI)}"${v === voice() ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select><button data-try class="plain">Prøv stemmen</button></div>`
-    : '<p>Denne browser har ingen dansk stemme, så auktionen bliver uden oplæsning. Åbn spillet i Microsoft Edge for at få en.</p>');
+  if (!$('#voice') || !S) return;
+  const mute = index ? S.players.filter(p => !spoken(p.name)).map(p => p.name) : [];
+  put('#voice', `<div><button data-try class="plain">Prøv auktionariussens stemme</button></div>${mute.length ? `<p>Stemmen kan ikke sige: ${esc(mute.join(', '))}. Navnet står stadig på tavlen.</p>` : ''}`);
 }
-synth?.addEventListener?.('voiceschanged', voiceBox);
-document.addEventListener('change', e => { if (e.target.id === 'v-pick') store.set('stemme', e.target.value); });
 
 const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
 // Forsiden: kongen slår igen og igen, uden lyd.
@@ -227,25 +252,25 @@ function demo() {
     try {
       hush(); step(0); people();
       card(`<div class="d-qr"><div>${qr(location.origin)}</div><div><div class="serif d-word" style="font-size:30px">Scan, og skriv dit navn</div><p>Telefonen er din budknap.</p></div></div>`);
-      say('Mine damer og herrer. Velkommen til auktion!'); await nap(900);
+      say('Mine damer og herrer.', 'Velkommen til auktion!'); await nap(900);
       for (const i of [0, 1, 2]) { P[i].on = true; people(); sfx.join(i); await nap(650); }
       await quiet(); await nap(500);
       for (const x of SALES) {
-        step(x.slow ? 1 : 2); sale(x.word); sfx.fanfare(); await nap(loud ? 850 : 300); say(`${x.word}. Hvem byder?`); await nap(x.slow ? 1000 : 700); await quiet();
+        step(x.slow ? 1 : 2); sale(x.word); sfx.fanfare(); await nap(loud ? 850 : 300); say(aloud(x.word), 'Hvem byder?'); await nap(x.slow ? 1000 : 700); await quiet();
         let last, n = 0;
-        for (const [i, price] of x.bids) { last = [i, price]; sale(x.word, price, `${P[i].n} fører`); people(i); sfx.bid(n++); say(`${price} kroner fra ${P[i].n}.`); await nap(loud ? 750 : 900); }
+        for (const [i, price] of x.bids) { last = [i, price]; sale(x.word, price, `${P[i].n} fører`); people(i); sfx.bid(n++); say(`${price} kroner`, `fra ${P[i].n}.`); await nap(loud ? 750 : 900); }
         await quiet();
         if (x.slow) for (const c of ['Første gang', 'Anden gang']) { sale(x.word, last[1], c + '…'); say(c + '.'); await nap(1000); await quiet(); }
         strike(); await nap(HIT);
         const p = P[last[0]]; p.m -= last[1]; p.w.push({ t: x.word }); sale(x.word, last[1], `Solgt til ${p.n}`, true); people();
-        await nap(300); say(`Solgt til ${p.n}!`); await nap(1500); await quiet();
+        await nap(300); say(...soldTo(p.n)); await nap(1500); await quiet();
       }
       step(3); const said = [];
       const tale = () => card(`<small>Kongens nytårstale (opdigtet eksempel)</small><p class="serif d-tale">${TALE.map(([t, i]) => i === undefined ? t : `<mark class="${said.includes(t) ? 'on' : ''}">${t}</mark>`).join('')}</p>`);
       tale(); say('Så lytter vi til talen.'); await nap(1800); await quiet();
       for (const [t, i] of TALE) if (i !== undefined) { said.push(t); tale(); const w = P[i].w.find(w => t.toLowerCase().startsWith(w.t.toLowerCase())); w.r = true; people(i); sfx.hit(); await nap(1000); }
       P[2].w[0].r = false; people(); sfx.miss(); say('Ingen drage i år.'); await nap(1500); await quiet();
-      card('<small>To rigtige ord</small><div class="serif d-word">Anna vinder!</div><div>Bo fik ét, og Carla satsede på en drage.</div>', 'sold'); people(0); sfx.win(); strike(); await nap(1300); say('Vinderen er Anna! Gud bevare auktionen!'); await nap(4200); await quiet();
+      card('<small>To rigtige ord</small><div class="serif d-word">Anna vinder!</div><div>Bo fik ét, og Carla satsede på en drage.</div>', 'sold'); people(0); sfx.win(); strike(); await nap(1300); say('Førstepladsen går til:', 'Anna!', 'Gud bevare auktionen!'); await nap(4200); await quiet();
       if (loud) { muted = true; btn.textContent = 'Afspil igen med lyd'; await nap(5000); }
       play();
     } catch (e) { if (e !== 'stop') throw e; }
@@ -388,7 +413,7 @@ const send = (amount, word) => api(code + '/bid', { token, amount, word });
 
 app.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if ('try' in b.dataset) { hush(); setTimeout(() => speak('Mine damer og herrer. 1500 kroner. Første gang. Anden gang. Solgt til Anna!'), 80); }
+  if ('try' in b.dataset) { hush(); setTimeout(() => speak(['Mine damer og herrer.', '1500 kroner', 'Første gang.', 'Anden gang.', ...soldTo(S.players[0]?.name || 'Anna')]), 80); }
   if ('mute' in b.dataset) { muted = !muted; if (muted) hush(); store.set('lyd', muted ? 'fra' : 'til'); b.textContent = muted ? 'Slå lyd til' : 'Slå lyd fra'; }
   if (b.dataset.h) guard(() => host(b.dataset.h))();
   if (b.dataset.word) guard(() => host('toggle', { word: b.dataset.word }))();
