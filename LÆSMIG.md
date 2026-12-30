@@ -16,6 +16,7 @@ Spørger computerens firewall, så tillad adgang på private netværk. Kan telef
 - Alle starter med 10.000 kr. og kan købe op til 10 ord.
 - Ordene kommer på auktion ét ad gangen. Mindste overbud er 100 kr. Et sent bud giver mindst 10 sekunder mere.
 - Ord, som ingen byder på, udgår.
+- Auktionen slutter, når ordene er brugt op, når højst én spiller kan byde, eller når tiden er gået. Tiden vælges under **Ord og indstillinger** og står stille under pause.
 - Bøjninger tæller med: "Danmarks" giver point for "Danmark". Sammensatte ord tæller ikke.
 - Flest rigtige ord vinder. Ved uafgjort vinder den med flest penge tilbage.
 

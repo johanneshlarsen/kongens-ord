@@ -41,7 +41,7 @@ function home() {
   <section class="how"><h2 class="serif">Sådan spiller I</h2><ol>${[
     ['Saml vennerne', 'Én opretter spillet på en computer eller et tv. Resten scanner QR-koden med telefonen og skriver deres navn.'],
     ['Byd på ordene', 'Alle får 10.000 kr. i spillepenge. Ordene kommer på auktion ét ad gangen, og højeste bud får ordet, når hammeren falder.'],
-    ['Fyld din plade', 'Du kan købe op til 10 ord. Brug pengene klogt: Er du sikker på "Danmark", er de andre det nok også.'],
+    ['Fyld din plade', 'Du kan købe op til 10 ord. Brug pengene klogt: Er du sikker på "Danmark", er de andre det nok også. Auktionen slutter, når ordene, pengene eller tiden er brugt op.'],
     ['Hør talen, og find vinderen', 'Upload talens tekst bagefter. Flest rigtige ord vinder, og står det lige, vinder den med flest penge tilbage.'],
   ].map(([t, d]) => `<li><h3>${t}</h3><p>${d}</p></li>`).join('')}</ol><p class="lead">Der spilles kun om spillepenge.</p></section></div></div>`;
   demo();
@@ -92,7 +92,14 @@ function lotInfo() {
   text('.lot .word', l.word); text('.lot .price', l.by ? kr(l.price) : l.state === 'open' ? 'Bud fra ' + kr(S.step) : 'Ikke solgt');
   text('.lot .who', l.paused ? 'Pause' : l.state === 'sold' ? `Solgt til ${nameOf(l.by)}` : l.state === 'unsold' ? 'Ingen bød på ordet' : l.by ? `${nameOf(l.by)} fører` : 'Hvem byder først?');
 }
+const overText = { time: 'Tiden er gået.', money: 'Pengene eller pladerne er brugt op.', words: 'Alle ord har været på auktion.' };
 function clock() {
+  const total = $('.total');
+  if (total && S) {
+    const ms = S.clockLeft || (S.deadline ? Math.max(0, S.deadline - Date.now() - skew) : 0), sec = Math.ceil(ms / 1000);
+    text('.total', S.phase === 'auction' && (S.clockLeft || S.deadline) ? `Spillet slutter om ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : '');
+    total.classList.toggle('soon', sec > 0 && sec <= 60);
+  }
   const l = S?.lot, bar = $('.time i');
   if (l && bar) {
     const left = l.paused || Math.max(0, l.ends - Date.now() - skew);
@@ -316,23 +323,26 @@ function drawBoard() {
     mount('b-lobby', stage(`<section class="stage"><div class="lobby"><div class="qr"><div id="qr"></div><div class="big serif">${esc(code)}</div><div id="url" style="overflow-wrap:anywhere"></div></div>
       <div class="stack"><h1>Scan koden og skriv dit navn</h1><p id="cnt"></p><div id="names" class="chips"></div>
       ${token ? `<div id="voice" class="stack"></div><details class="card"><summary style="font-weight:800;cursor:pointer">Ord og indstillinger</summary><form id="sf" class="stack" style="margin-top:14px"><div class="set">
-        <label>Startbeløb<input id="s-money" type="number" min="1000" step="100"></label><label>Ord pr. plade<input id="s-max" type="number" min="1" max="50"></label><label>Sekunder pr. ord<input id="s-secs" type="number" min="5" max="120"></label></div>
+        <label>Startbeløb<input id="s-money" type="number" min="1000" step="100"></label><label>Ord pr. plade<input id="s-max" type="number" min="1" max="50"></label><label>Sekunder pr. ord<input id="s-secs" type="number" min="5" max="120"></label><label>Minutter i alt<input id="s-mins" type="number" inputmode="numeric" min="1" max="600" placeholder="Ingen grænse"></label></div>
         <label for="s-words">Ord, ét pr. linje. Brug skråstreg til flere former: barn/børn</label><textarea id="s-words" rows="12"></textarea>
         <label>Adresse i QR-koden<input id="s-url" type="url"></label><button>Gem</button></form></details>` : ''}</div>${king}</div></section>`,
       `<button data-h="start" id="start">Start auktionen</button><span id="hint"></span>`), () => {
       const f = $('#sf'); if (!f) return;
-      $('#s-money').value = S.set.money; $('#s-max').value = S.set.max; $('#s-secs').value = S.set.secs; $('#s-words').value = S.words.join('\n'); $('#s-url').value = base;
-      f.onsubmit = e => { e.preventDefault(); guard(async () => {
-        await host('setup', { words: $('#s-words').value.split('\n'), set: { money: $('#s-money').value, max: $('#s-max').value, secs: $('#s-secs').value } });
-        base = $('#s-url').value.trim().replace(/\/+$/, '') || base; try { sessionStorage.setItem('adresse', base); } catch {} draw(); toast('Gemt.'); })(); };
+      $('#s-money').value = S.set.money; $('#s-max').value = S.set.max; $('#s-secs').value = S.set.secs; $('#s-mins').value = S.set.mins || ''; $('#s-words').value = S.words.join('\n'); $('#s-url').value = base;
+      const save = guard(async () => {
+        base = $('#s-url').value.trim().replace(/\/+$/, '') || base; try { sessionStorage.setItem('adresse', base); } catch {}
+        await host('setup', { words: $('#s-words').value.split('\n'), set: { money: $('#s-money').value, max: $('#s-max').value, secs: $('#s-secs').value, mins: $('#s-mins').value || 0 } });
+        if (S.phase === 'lobby') draw(); toast('Gemt.'); });
+      f.onsubmit = e => { e.preventDefault(); save(); };
+      f.onchange = save; // Så timeren også gælder, hvis man glemmer at trykke Gem.
     });
     put('#qr', qr(joinUrl())); text('#url', joinUrl().replace(/^https?:\/\//, ''));
     text('#cnt', S.players.length ? `${S.players.length} med. Hver spiller får ${kr(S.set.money)} i spillepenge.` : 'Venter på den første spiller.');
     put('#names', S.players.map(x => token ? `<button class="chip" data-kick="${esc(x.id)}" title="Fjern spiller">${esc(x.name)}</button>` : `<span class="chip">${esc(x.name)}</span>`).join(''));
     voiceBox();
-    if (token) { $('#start').disabled = S.players.length < 2; text('#hint', S.players.length < 2 ? 'Mindst to spillere' : `${S.wordCount} ord på auktion`); }
+    if (token) { $('#start').disabled = S.players.length < 2; text('#hint', S.players.length < 2 ? 'Mindst to spillere' : `${S.wordCount} ord på auktion${S.set.mins ? `, slutter efter ${S.set.mins} min.` : ''}`); }
   } else if (p === 'auction') {
-    mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${auctioneer}${lotHtml}</div><div id="pls" class="cols"></div></section>
+    mount('b-auction', stage(`<section class="stage"><div class="row"><h2 class="grow" id="left"></h2><h2 class="num total"></h2><h2 id="secs" class="num"></h2></div><div class="sale">${auctioneer}${lotHtml}</div><div id="pls" class="cols"></div></section>
       <aside class="side"><div class="qr"><div>${qr(joinUrl())}</div><div>Kom med<br><b class="serif" style="font-size:28px">${esc(code)}</b></div></div><div><h2>Bud</h2><ol id="feed" class="feed"></ol></div></aside>`,
       `<button data-h="pause" id="pause">Pause</button><button data-h="hammer" class="plain" id="ham"></button><span class="grow"></span><button data-mute class="plain">${muted ? 'Slå lyd til' : 'Slå lyd fra'}</button><button data-end class="plain">Afslut auktionen</button>`));
     lotInfo(); text('#left', `${S.left} ord tilbage efter dette`);
@@ -340,7 +350,7 @@ function drawBoard() {
     put('#pls', plates()); put('#feed', S.feed.slice(0, 14).map(f => f.type === 'bid' ? `<li><span>${esc(nameOf(f.by))} byder på ${esc(f.word)}</span><span class="num">${kr(f.price)}</span></li>`
       : `<li class="s"><span>${f.type === 'sold' ? `${esc(f.word)} solgt til ${esc(nameOf(f.by))}` : `${esc(f.word)} blev ikke solgt`}</span><span class="num">${f.price ? kr(f.price) : ''}</span></li>`).join('') || '<li>Ingen bud endnu</li>');
   } else if (p === 'speech') {
-    mount('b-speech', stage(`<section class="stage"><div class="hero">${king}<h1>Alle ord er solgt. Nu venter vi på kongen.</h1></div>${token ? upload() : ''}<div id="pls" class="cols"></div></section>`), wireUpload);
+    mount('b-speech', stage(`<section class="stage"><div class="hero">${king}<h1>${overText[S.over] || 'Auktionen er slut.'} Nu venter vi på kongen.</h1></div>${token ? upload() : ''}<div id="pls" class="cols"></div></section>`), wireUpload);
     put('#pls', plates());
   } else {
     mount('b-done', stage(`<section class="stage"><div class="hero">${king}<h1 id="win"></h1></div><ol id="rank" class="rank"></ol><div class="card"><h2>Ordene i talen</h2><p class="mute" id="len"></p><table class="res"><tbody id="res"></tbody></table></div>
@@ -387,12 +397,12 @@ function drawPhone() {
   const top = `<div class="top"><b>${esc(me.name)}</b><span class="m num" id="money"></span></div>`;
   const plate = `<h2 id="pt"></h2><div class="plate" id="plate"></div>`;
   if (p === 'lobby') mount('p-lobby', `<div class="phone">${top}<div class="center stack" style="margin:auto 0">${king}<h1>Du er med</h1><p>Auktionen starter, når værten er klar.</p><div id="names" class="chips" style="justify-content:center"></div></div></div>`);
-  else if (p === 'auction') mount('p-auction', `<div class="phone">${top}${lotHtml}<div class="bids"><button data-i="0"></button><button data-i="1"></button><button data-i="2"></button></div>
+  else if (p === 'auction') mount('p-auction', `<div class="phone">${top}<div class="num total"></div>${lotHtml}<div class="bids"><button data-i="0"></button><button data-i="1"></button><button data-i="2"></button></div>
     <form class="own" id="own"><input id="amt" type="number" inputmode="numeric" step="1" placeholder="Eget bud i kr." aria-label="Eget bud i kroner"><button>Byd</button></form><p id="why" class="center" style="min-height:1.5em"></p>${plate}<h2>Seneste bud</h2><ol id="feed" class="feed"></ol></div>`, () => {
     app.querySelectorAll('[data-i]').forEach(b => b.onclick = guard(() => send(Number(b.dataset.a), b.dataset.w)));
     $('#own').onsubmit = e => { e.preventDefault(); guard(async () => { await send(Number($('#amt').value), S.lot?.word); $('#amt').value = ''; $('#amt').blur(); })(); };
   });
-  else if (p === 'speech') mount('p-speech', `<div class="phone">${top}${king}<h1>Lyt efter dine ord</h1><p>Vinderen bliver fundet, når talen er uploadet.</p>${plate}</div>`);
+  else if (p === 'speech') mount('p-speech', `<div class="phone">${top}${king}<h1>Lyt efter dine ord</h1><p>${overText[S.over] || ''} Vinderen bliver fundet, når talen er uploadet.</p>${plate}</div>`);
   else mount('p-done', `<div class="phone">${top}<h1 id="win"></h1><ol id="rank" class="rank"></ol>${plate}</div>`);
 
   text('#money', kr(me.money));

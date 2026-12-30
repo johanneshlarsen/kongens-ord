@@ -28,8 +28,8 @@ function cleanWords(list) {
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
 function createGame() {
-  const g = { code: newCode(), host: id(16), made: Date.now(), phase: 'lobby', set: { money: 10000, max: 10, secs: 20 },
-    words: [...WORDS], queue: [], players: [], lot: null, feed: [], sold: [], results: null };
+  const g = { code: newCode(), host: id(16), made: Date.now(), phase: 'lobby', set: { money: 10000, max: 10, secs: 20, mins: 0 },
+    words: [...WORDS], queue: [], players: [], lot: null, feed: [], sold: [], results: null, deadline: 0, clockLeft: 0, over: null };
   games.set(g.code, g); live.set(g.code, { conns: new Set(), timer: null });
   return g;
 }
@@ -43,10 +43,11 @@ function view(g, me) {
   return {
     code: g.code, phase: g.phase, set: g.set, now: Date.now(), step: STEP, me: me ? me.id : null,
     players: g.players.map(p => ({ id: p.id, name: p.name, money: p.money, on: online(g, p.id) })),
-    lot: g.lot, feed: g.feed, sold: g.sold, left: g.queue.length, wordCount: g.words.length, results: g.results,
+    lot: g.lot, feed: g.feed, sold: g.sold, left: g.queue.length, deadline: g.deadline || 0, clockLeft: g.clockLeft || 0, over: g.over || null, wordCount: g.words.length, results: g.results,
   };
 }
 function push(g) {
+  g.stamp = Date.now();
   for (const c of live.get(g.code).conns) {
     const v = view(g, c.pid && player(g, c.pid));
     if (c.host) { v.words = g.words; v.backup = g; }
@@ -61,10 +62,15 @@ function arm(g) {
   if (g.phase !== 'auction' || !g.lot || g.lot.paused) return;
   l.timer = setTimeout(() => { tick(g); push(g); }, Math.max(0, g.lot.ends - Date.now()) + 20);
 }
+// Når spillets samlede tid er gået, falder hammeren med det samme.
+const cap = g => { if (g.deadline && g.lot.ends > g.deadline) g.lot.ends = g.deadline; };
 function nextLot(g) {
-  if (!g.queue.length || !g.players.some(p => canBid(g, p))) return endAuction(g);
+  if (g.deadline && g.deadline - Date.now() < 3000) return endAuction(g, 'time');
+  if (!g.queue.length) return endAuction(g, 'words');
+  // Kan kun én byde, er der ingen auktion tilbage.
+  if (g.players.filter(p => canBid(g, p)).length < 2) return endAuction(g, 'money');
   g.lot = { word: g.queue.shift(), state: 'open', price: 0, by: null, bids: 0, span: g.set.secs * 1000, ends: Date.now() + g.set.secs * 1000, paused: 0 };
-  arm(g);
+  cap(g); arm(g);
 }
 function hammer(g) {
   const l = g.lot;
@@ -77,7 +83,7 @@ function hammer(g) {
   arm(g);
 }
 function tick(g) { if (g.phase === 'auction' && g.lot) g.lot.state === 'open' ? hammer(g) : nextLot(g); }
-function endAuction(g) { g.phase = 'speech'; g.lot = null; clearTimeout(live.get(g.code).timer); }
+function endAuction(g, why) { g.phase = 'speech'; g.lot = null; g.over = why; g.deadline = g.clockLeft = 0; clearTimeout(live.get(g.code).timer); }
 
 // --- Resultat ---
 function rank(g) {
@@ -93,25 +99,31 @@ const hostActions = {
     if (g.phase !== 'lobby') throw new Fail('Spillet er allerede i gang.');
     if (Array.isArray(b.words)) g.words = cleanWords(b.words);
     const s = b.set || {};
-    g.set = { money: clamp(s.money, 1000, 1000000, g.set.money), max: clamp(s.max, 1, 50, g.set.max), secs: clamp(s.secs, 5, 120, g.set.secs) };
+    g.set = { money: clamp(s.money, 1000, 1000000, g.set.money), max: clamp(s.max, 1, 50, g.set.max), secs: clamp(s.secs, 5, 120, g.set.secs), mins: clamp(s.mins ?? g.set.mins ?? 0, 0, 600, 0) };
     g.players.forEach(p => p.money = g.set.money);
   },
   start(g) {
     if (g.phase !== 'lobby') throw new Fail('Spillet er allerede i gang.');
     if (g.players.length < 2) throw new Fail('Der skal være mindst to spillere.');
     if (!g.words.length) throw new Fail('Ordlisten er tom.');
-    g.queue = shuffle([...g.words]); g.phase = 'auction'; nextLot(g);
+    g.queue = shuffle([...g.words]); g.phase = 'auction'; g.over = null; g.deadline = g.set.mins ? Date.now() + g.set.mins * 60000 : 0; nextLot(g);
   },
   pause(g) {
     const l = g.lot; if (!l) throw new Fail('Der er ingen auktion i gang.');
-    if (l.paused) { l.ends = Date.now() + l.paused; l.paused = 0; } else l.paused = Math.max(1000, l.ends - Date.now());
+    if (l.paused) {
+      l.ends = Date.now() + l.paused; l.paused = 0;
+      if (g.clockLeft) { g.deadline = Date.now() + g.clockLeft; g.clockLeft = 0; if (l.state === 'open') cap(g); }
+    } else {
+      l.paused = Math.max(1000, l.ends - Date.now());
+      if (g.deadline) { g.clockLeft = Math.max(1000, g.deadline - Date.now()); g.deadline = 0; }
+    }
     arm(g);
   },
   hammer(g) { if (!g.lot) throw new Fail('Der er ingen auktion i gang.'); tick(g); },
   end(g) {
     if (g.phase !== 'auction') throw new Fail('Der er ingen auktion i gang.');
     if (g.lot.state === 'open' && g.lot.by) hammer(g);
-    endAuction(g);
+    endAuction(g, 'host');
   },
   kick(g, b) {
     if (g.phase !== 'lobby') throw new Fail('Man kan kun fjerne spillere før start.');
@@ -131,7 +143,7 @@ const hostActions = {
   },
   again(g) {
     if (g.phase !== 'done') throw new Fail('Spillet er ikke slut endnu.');
-    Object.assign(g, { phase: 'lobby', queue: [], lot: null, feed: [], sold: [], results: null });
+    Object.assign(g, { phase: 'lobby', queue: [], lot: null, feed: [], sold: [], results: null, over: null, deadline: 0, clockLeft: 0 });
     g.players.forEach(p => p.money = g.set.money);
   },
 };
@@ -163,6 +175,7 @@ function bid(g, b) {
   l.span = Math.min(10, g.set.secs) * 1000;
   l.ends = Math.max(l.ends, Date.now() + l.span);
   if (l.ends - Date.now() > l.span) l.span = g.set.secs * 1000;
+  cap(g);
   note(g, { type: 'bid', by: p.id, word: l.word, price: amount }); arm(g);
 }
 function restore(b) {
@@ -170,6 +183,7 @@ function restore(b) {
   if (!s || !/^[A-Z]{4}$/.test(s.code) || typeof s.host !== 'string' || s.host.length < 16 || !Array.isArray(s.players) ||
       !Array.isArray(s.sold) || !Array.isArray(s.words) || !Array.isArray(s.queue) || !Array.isArray(s.feed) || !s.set) throw new Fail('Ugyldig kopi.');
   if (games.has(s.code)) return games.get(s.code);
+  if (s.deadline) { s.clockLeft = Math.max(1000, s.deadline - (s.stamp || Date.now())); s.deadline = 0; }
   if (s.lot && !s.lot.paused) s.lot.paused = Math.max(5000, Math.min(s.lot.span, 10000));
   if (games.size >= MAX_GAMES) throw new Fail('Der er for mange spil i gang.', 503);
   games.set(s.code, s); live.set(s.code, { conns: new Set(), timer: null });
